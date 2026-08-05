@@ -1,0 +1,40 @@
+# ===== Python 缓存与字节码 =====
+__pycache__/
+*.py[cod]
+*$py.class
+
+# ===== 测试与静态检查缓存 =====
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+.mypy_cache/
+
+# ===== IDE / 工具目录 =====
+.qoder/
+.vscode/
+.idea/
+
+# ===== 运行时日志与临时文件 =====
+@AutomationLog.txt
+bench_arm_*.log
+*.log
+tmp_tail.txt
+
+# ===== 构建产物与虚拟环境 =====
+dist/
+build/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+
+# ===== 环境变量与密钥（不入库） =====
+.env
+.env.*
+
+# ===== 操作系统生成文件 =====
+Thumbs.db
+Desktop.ini
+.DS_Store

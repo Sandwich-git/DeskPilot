@@ -1,0 +1,72 @@
+[project]
+name = "deskpilot"
+version = "0.1.0"
+description = "DeskPilot - Windows 桌面智能体框架（最小黄金链路 MVP）"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "DeskPilot Team" }]
+dependencies = [
+    # UIA 交互层（docs/07 §6.1）
+    "uiautomation>=2.0.18",
+    "comtypes>=1.2.0",
+    "pywin32>=306",
+    "psutil>=5.9.0",
+    # 截图与图像
+    "mss>=9.0.1",
+    "Pillow>=10.0.0",
+    # 键鼠（坐标兜底操作）
+    "pyautogui>=0.9.54",
+    # HTTP（OmniParser sidecar 客户端，Day 7+ 启用）
+    "httpx>=0.27.0",
+    # 数据模型与配置
+    "pydantic>=2.5.0",
+    "pydantic-settings>=2.1.0",
+    # LLM 调用（模式 B：自带 Key）
+    "openai>=1.30.0",
+    # CLI
+    "typer>=0.12.0",
+    "rich>=13.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "pytest-timeout>=2.2.0",
+    "ruff>=0.4.0",
+]
+# LangGraph / MCP 为 Day 8+ 可选增强，MVP 不启用（docs/08 §2.2）
+orchestration = [
+    "langgraph>=1.0.0,<1.1",
+    "langgraph-checkpoint-sqlite>=2.0.0",
+]
+mcp = [
+    "mcp>=1.27.0,<2.0",
+]
+
+[project.scripts]
+deskpilot = "deskpilot.cli:app"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["deskpilot*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = [
+    "integration: 依赖真实 Windows 窗口的集成测试（串行执行）",
+    "slow: 耗时较长的测试",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]

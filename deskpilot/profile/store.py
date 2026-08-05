@@ -1,0 +1,163 @@
+"""SoftwareProfileStore：Profile 存储与三层缓存（docs/02 §9 / docs/05 §3）。
+
+统一口径（docs/02 §9）：JSON 文件 ~/.deskpilot/profiles/<app_name>.json，
+pydantic v2 序列化，原子写（tmp→rename）+ .bak 回退。
+L1 内存 <10ms / L2 磁盘 ~50ms / L3 远程（14 天内不实现，返回 None）。
+
+schema_version 兼容策略（C07）：
+- minor 差异（1.0→1.1）：pydantic extra=ignore 容忍加载
+- major 差异（1.x→2.0）：is_schema_compatible=False → 视为失效返回 None（触发重探）
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from deskpilot.config import get_settings
+from deskpilot.exceptions import ProfileNotFoundException
+from deskpilot.profile.models import SoftwareProfile
+
+logger = logging.getLogger(__name__)
+
+
+def _sanitize_name(app_name: str) -> str:
+    """文件名安全化（docs/02 §9 约定：<app_name 小写安全化>.json）"""
+    return re.sub(r"[^a-z0-9_\u4e00-\u9fff-]", "_", app_name.strip().lower()) or "unknown"
+
+
+class SoftwareProfileStore:
+    """SoftwareProfile 存储（签名依据 docs/05 §3.1）"""
+
+    def __init__(self, cache_dir: Optional[str] = None, ttl_seconds: Optional[int] = None):
+        settings = get_settings()
+        self.cache_dir = Path(cache_dir or settings.profile_cache_dir).expanduser()
+        self.ttl_seconds = ttl_seconds if ttl_seconds is not None else settings.profile_ttl_seconds
+        self.memory_cache: dict[str, SoftwareProfile] = {}
+
+    # ── 分层读取 ─────────────────────────────────────────────────────
+
+    async def get_by_app_name(self, app_name: str) -> Optional[SoftwareProfile]:
+        """按应用名分层获取 Profile（L1→L2→L3）；失效/未命中返回 None"""
+        key = app_name.strip()
+
+        # L1 内存
+        cached = self.memory_cache.get(key)
+        if cached is not None and self._is_fresh(cached):
+            return cached
+
+        # L2 磁盘
+        path = self._path_for(key)
+        if path.exists():
+            profile = self._load_from_disk(path)
+            if profile is not None:
+                self.memory_cache[key] = profile
+                return profile
+
+        # L3 远程（社区共享，14 天内不实现）
+        return await self._fetch_remote(key)
+
+    async def save(self, profile: SoftwareProfile) -> None:
+        """保存 Profile：L1 内存 + L2 磁盘（原子写 tmp→rename，旧版 .bak 回退）"""
+        self.memory_cache[profile.app_name.strip()] = profile
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        path = self._path_for(profile.app_name)
+        tmp = path.with_suffix(".json.tmp")
+        payload = profile.model_dump_json(indent=2)
+        tmp.write_text(payload, encoding="utf-8")
+        if path.exists():
+            bak = path.with_suffix(".json.bak")
+            try:
+                os.replace(path, bak)
+            except OSError as e:
+                logger.warning("备份旧 Profile 失败: %s", e)
+        os.replace(tmp, path)  # 原子替换，中途失败不留坏文件
+        logger.info("Profile 已保存: %s", path)
+
+    async def list_all(self) -> list[SoftwareProfile]:
+        """列出磁盘上所有 Profile（解析失败的跳过）"""
+        if not self.cache_dir.exists():
+            return []
+        profiles: list[SoftwareProfile] = []
+        for path in sorted(self.cache_dir.glob("*.json")):
+            profile = self._load_from_disk(path)
+            if profile is not None:
+                profiles.append(profile)
+        return profiles
+
+    async def export(self, profile: SoftwareProfile, output_path: str) -> None:
+        """导出 Profile 为 JSON 文件（社区共享）"""
+        out = Path(output_path).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(profile.model_dump_json(indent=2), encoding="utf-8")
+
+    async def import_from_file(self, file_path: str) -> SoftwareProfile:
+        """从 JSON 文件导入 Profile 并入库"""
+        path = Path(file_path).expanduser()
+        profile = SoftwareProfile.model_validate_json(path.read_text(encoding="utf-8"))
+        await self.save(profile)
+        return profile
+
+    # ── 内部 ─────────────────────────────────────────────────────────
+
+    def _path_for(self, app_name: str) -> Path:
+        return self.cache_dir / f"{_sanitize_name(app_name)}.json"
+
+    def _load_from_disk(self, path: Path) -> Optional[SoftwareProfile]:
+        try:
+            profile = SoftwareProfile.model_validate_json(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            logger.warning("Profile 解析失败（跳过）: %s: %s", path.name, e)
+            return None
+        if not profile.is_schema_compatible:
+            logger.warning("Profile schema 不兼容（major 差异，视为失效）: %s", path.name)
+            return None
+        if not self._is_fresh(profile):
+            logger.info("Profile TTL 过期（视为失效，将触发重探）: %s", path.name)
+            return None
+        return profile
+
+    def _is_fresh(self, profile: SoftwareProfile) -> bool:
+        """TTL 新鲜度检查（inspected_at + ttl > now）"""
+        if self.ttl_seconds <= 0:
+            return True
+        inspected = profile.inspected_at
+        if inspected.tzinfo is not None:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            inspected = inspected.replace(tzinfo=None)
+        else:
+            now = datetime.now()
+        return (now - inspected).total_seconds() < self.ttl_seconds
+
+    async def _fetch_remote(self, app_name: str) -> Optional[SoftwareProfile]:
+        """L3 远程社区共享（14 天内不实现，预留接口）"""
+        return None
+
+
+class ProfileLoader:
+    """Profile 加载器：控制加载时机（docs/02 §1.3.1）"""
+
+    def __init__(self, profile_store: SoftwareProfileStore):
+        self.profile_store = profile_store
+
+    async def load_for_planning(self, app_name: str):
+        """任务规划前加载 ActionSpaceSummary；未命中抛 ProfileNotFoundException"""
+        from deskpilot.profile.consumer import ProfileConsumer
+
+        profile = await self.profile_store.get_by_app_name(app_name)
+        if profile is None:
+            raise ProfileNotFoundException(f"未找到 {app_name} 的 SoftwareProfile",
+                                           context={"app_name": app_name})
+        return ProfileConsumer(profile).get_action_space_summary()
+
+    async def load_for_execution(self, app_name: str, action_intent: str):
+        """执行时按需加载目标元素；Profile/元素缺失返回 None（调用方降级）"""
+        from deskpilot.profile.consumer import ProfileConsumer
+
+        profile = await self.profile_store.get_by_app_name(app_name)
+        if profile is None:
+            return None
+        return ProfileConsumer(profile).get_element_for_action(action_intent)
