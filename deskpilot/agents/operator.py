@@ -35,6 +35,7 @@ from deskpilot.models import (
     VerificationResult,
 )
 from deskpilot.perception.engine import PerceptionEngine
+from deskpilot.profile.learning import ExperienceLearner
 from deskpilot.profile.retry import RetryStrategy
 from deskpilot.profile.verifier import ResultVerifier
 from deskpilot.safety import rules as safety_rules
@@ -137,6 +138,7 @@ class OperatorAgent:
         checkpoint: Optional[CheckpointManager] = None,
         retry_strategy: Optional[RetryStrategy] = None,
         approval: Optional[ApprovalWorkflow] = None,
+        learner: Optional[ExperienceLearner] = None,
     ):
         self.perception = perception or PerceptionEngine()
         self.executor = executor or ActionExecutor()
@@ -149,6 +151,7 @@ class OperatorAgent:
         self.checkpoint = checkpoint or CheckpointManager()
         self.retry_strategy = retry_strategy or RetryStrategy()
         self.approval = approval  # confirm 模式审批流（Task.mode=="confirm" 时装配到 guard）
+        self.learner = learner or ExperienceLearner()  # 经验沉淀层（docs/12）
         self.history: list[StepRecord] = []
         self.profile = None     # SoftwareProfile（use_profile 注入）
         self.planner = None     # PathPlanner（Profile 驱动路径推理）
@@ -168,6 +171,8 @@ class OperatorAgent:
         max_steps = task.max_steps or 50
         self.history = []
         self.retry_strategy.reset()
+        self.learner.reset()  # 新任务清空经验缓冲（失败任务不落脏数据，docs/12 T2）
+        self.learner.path_begin()  # v1.3 经验路径录制开启（P-10）
         # confirm 模式：为 guard 装配审批流（auto/dry_run 保持默认放行行为）
         if task.mode == "confirm":
             self.safety.approval = self.approval or ApprovalWorkflow()
@@ -211,6 +216,7 @@ class OperatorAgent:
             # ── 执行 + 验证（失败走 RetryStrategy：同动作重试→备选路径切换）──
             final_action = action
             verification = None
+            switched = False  # 是否发生过备选路径切换（T1 经验沉淀触发标记）
             while True:
                 exec_result = await asyncio.to_thread(
                     self.executor.execute, final_action, task.target_window or 0
@@ -218,6 +224,7 @@ class OperatorAgent:
                 if not exec_result.success:
                     self._record(step_count, final_action, observation, False,
                                  f"执行失败: {exec_result.error}", decided_by)
+                    self._learn_failure(final_action)
                     alt = await self.retry_strategy.handle_failure(
                         final_action, None,
                         VerificationResult(passed=False,
@@ -226,6 +233,7 @@ class OperatorAgent:
                     if alt is None:
                         return StepResult.failed(f"执行失败: {exec_result.error}")
                     final_action = alt
+                    switched = switched or alt is not action
                     logger.info("执行失败，切换备选动作: %s", alt.type)
                     continue
 
@@ -234,7 +242,9 @@ class OperatorAgent:
                     final_action, observation, post_obs,
                     text_check=final_action.type == ActionType.TYPE_TEXT)
                 if verification.passed is not False:
+                    self._learn_anchor_success(final_action)  # v1.3 锚点自维护
                     break
+                self._learn_failure(final_action)
                 alt = await self.retry_strategy.handle_failure(
                     final_action, None, verification, post_obs)
                 if alt is None:
@@ -244,11 +254,23 @@ class OperatorAgent:
                     return StepResult.failed(
                         verification.failure_reason or "重试后仍失败")
                 final_action = alt
+                switched = switched or alt is not action
                 logger.info("验证未通过，切换备选动作: %s（reason=%s）",
                             alt.type, verification.failure_reason)
 
+            # ── T1 经验沉淀：备选快捷键切换后验证通过 → 记 learned（docs/12 §4）──
+            if switched and final_action.type == ActionType.PRESS_SHORTCUT:
+                self.learner.record_success(
+                    final_action.target or task.current_goal or "",
+                    final_action.shortcut or "",
+                    method=final_action.params.get("path_method", "shortcut") or "shortcut",
+                    risk_level=final_action.risk_level.value)
+
             # ── 记录并结束（MVP 单动作语义；passed=None 视为待确认但放行）──
             self._record(step_count, final_action, observation, True, None, decided_by)
+            # v1.3 经验路径录制：成功步入库，任务末批量提交（P-10）
+            self.learner.path_record(final_action.model_dump(mode="json"))
+            self.learner.path_finish(task.current_goal or task.description, True)
             logger.info("任务完成（step=%d, decided_by=%s, confidence=%.2f）",
                         step_count, decided_by, verification.confidence)
             return StepResult.completed(self.history)
@@ -261,6 +283,7 @@ class OperatorAgent:
         """顺序执行动作计划：逐步安全检查+执行+弹窗检测，错误弹窗触发恢复重试。
 
         恢复预算：popup_recovery.max_recoveries 次，防无限循环（docs/10 §5.2）。
+        v1.3：每步执行前做页上下文预检（P-11），状态不符时先插导航步。
         """
         self.popup_recovery.reset()
         current_actions = actions
@@ -300,6 +323,13 @@ class OperatorAgent:
         """执行动作序列，每步执行后检测/处理弹窗。返回 (结果, 弹窗事件列表)。"""
         popup_events: list[dict] = []
         for i, action in enumerate(actions):
+            # ── v1.3 状态预检（P-11）：页上下文不符时先执行导航步，
+            #    消灭"基于记忆状态点击导致的落空"
+            nav = await self._precheck_page(action, task)
+            if nav is not None:
+                await asyncio.to_thread(
+                    self.executor.execute, nav, task.target_window or 0)
+                await asyncio.sleep(0.4)  # 懒加载页渲染稳定
             if not await self.safety.approve(action):
                 logger.warning("计划步骤被安全护栏拒绝（%d/%d）: %s",
                                i + 1, len(actions), action.type)
@@ -323,9 +353,12 @@ class OperatorAgent:
                          None if exec_result.success else f"执行失败: {exec_result.error}",
                          decided_by)
             if not exec_result.success:
+                self._learn_failure(action)  # v1.3 锚点自维护：计划步失败上报
                 return StepResult(success=False,
                                   error=f"计划步骤 {i + 1} 执行失败: {exec_result.error}",
                                   history=self.history), popup_events
+            self._learn_anchor_success(action)
+            self.learner.path_record(action.model_dump(mode="json"))  # v1.3 路径录制
             await asyncio.sleep(0.5)  # 步骤间 UI 稳定等待（对话框渲染/动画）
 
             # ── 弹窗检测 + 处理（执行后主动轮询，docs/10）──
@@ -348,7 +381,107 @@ class OperatorAgent:
                               history=self.history), popup_events
         logger.info("计划执行完成（%d 步, decided_by=%s, confidence=%.2f）",
                     len(actions), decided_by, verification.confidence)
+        self.learner.path_finish(task.current_goal or task.description, True)  # v1.3
         return StepResult.completed(self.history), popup_events
+
+    # ── v1.3 状态预检（P-11）────────────────────────────
+
+    async def _precheck_page(self, action: Action, task: Task) -> Optional[Action]:
+        """页上下文预检：动作声明的 page_context 与当前活动页不符时，
+        返回导航动作（点击目标页锚点）；无法判定时返回 None（不阻断）。
+
+        判定链：无 profile/无 page_context → 跳过；UIA 查不到选中 TabItem
+        或选中名为匿名类名 → 跳过（不可知不阻断）；选中项是已知的
+        其他页锚点 → 插入目标页导航。
+        """
+        page = action.params.get("page_context") if action.params else None
+        if not page or self.profile is None:
+            return None
+        try:
+            active = await asyncio.to_thread(
+                self._active_tab_name, task.target_window or 0, self.profile)
+        except Exception:
+            return None
+        if not active:
+            return None
+        # 期望页锚点："研究页" → "研究标签页"（标定命名约定）
+        expect_tab = page[:-1] + "标签页" if page.endswith("页") else page + "标签页"
+        active_is_known_page = any(
+            el.source == "vision" and el.control_type == "TabItem"
+            and el.name == active for el in self.profile.interactive_elements)
+        if not active_is_known_page:
+            return None  # 匿名/未知选中态：不可知不阻断
+        if active == expect_tab:
+            return None  # 已在目标页
+        target_el = next((el for el in self.profile.interactive_elements
+                          if el.source == "vision" and el.name == expect_tab), None)
+        if target_el is None:
+            return None
+        x, y, w, h = target_el.bounding_rect
+        params: dict = {"xy": (x + w // 2, y + h // 2),
+                        "path_method": "precheck_nav",
+                        "anchor_bbox": [x, y, w, h]}
+        if target_el.anchor_signature:
+            params["anchor_signature"] = target_el.anchor_signature
+        logger.info("预检发现页不符（当前=%s，目标=%s），插入导航步", active, expect_tab)
+        return Action(type=ActionType.CLICK_XY, target=expect_tab,
+                      params=params, task_summary=action.task_summary)
+
+    def _active_tab_name(self, hwnd: int, profile=None) -> str:
+        """UIA 快查当前选中的 TabItem 名称（查不到/匿名返回空）。
+
+        v1.4（O6）：选中名为匿名（空/含点类名）时，用其 bbox 与 Profile
+        中 vision TabItem 锚点做 IoU 匹配（≥0.5）返回语义页名——
+        PTrade 类匿名标签页应用的预检/observe active_tab 信号由此可用。
+        """
+        try:  # pragma: no cover - 依赖真实系统
+            import uiautomation as auto
+
+            root = auto.ControlFromHandle(hwnd)
+            tab = root.Control(ControlType=auto.ControlType.TabControl, searchDepth=6)
+            if not tab.Exists(0.5, 0.1):
+                return ""
+            selected = None
+            for child in tab.GetChildren():
+                try:
+                    sel = child.GetPattern(auto.PatternId.SelectionItemPattern)
+                    if sel is not None and sel.CurrentIsSelected:
+                        selected = child
+                        break
+                except Exception:
+                    continue
+            if selected is None:
+                return ""
+            name = selected.Name or ""
+            if name and "." not in name:
+                return name  # 具名页直接返回
+            if profile is None:
+                return ""
+            return self._map_tab_to_page(selected, hwnd, profile)
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _map_tab_to_page(control, hwnd: int, profile) -> str:
+        """匿名 TabItem bbox → 页语义锚点名（客户区坐标换算 + IoU≥0.5）"""
+        try:  # pragma: no cover - 依赖真实系统
+            import win32gui
+
+            from deskpilot.perception.pixel_locator import iou
+
+            rect = control.BoundingRectangle
+            left, top = win32gui.ClientToScreen(hwnd, (0, 0))
+            client_rect = (rect.left - left, rect.top - top,
+                           rect.right - rect.left, rect.bottom - rect.top)
+            best_name, best_score = "", 0.5
+            for el in profile.interactive_elements:
+                if el.source == "vision" and el.control_type == "TabItem":
+                    score = iou(client_rect, tuple(el.bounding_rect))
+                    if score > best_score:
+                        best_name, best_score = el.name or "", score
+            return best_name
+        except Exception:
+            return ""
 
     # ── 弹窗检测与处理（docs/10）─────────────────────────────────
 
@@ -476,6 +609,22 @@ class OperatorAgent:
             body = d.get("body") or d.get("title") or ""
             parts.append(f"[{d.get('popup_type')}] {body[:80]}")
         return " | 弹窗: " + " ; ".join(parts)
+
+    def _learn_failure(self, action: Action) -> None:
+        """复用失败记录（经验沉淀层，docs/12 §5.2）：快捷键与 vision 锚点上报，
+        learner 合并时只对 learned/candidate/manual 条目生效（探查条目不降级）"""
+        if action.type == ActionType.PRESS_SHORTCUT and action.shortcut:
+            self.learner.record_failure(action.target or "", action.shortcut)
+        elif (action.type == ActionType.CLICK_XY
+              and action.params.get("path_method") == "vision_anchor"):
+            # v1.3 锚点自维护（P2-9）：复用失败 → 置信衰减
+            self.learner.record_anchor_failure(action.target or "")
+
+    def _learn_anchor_success(self, action: Action) -> None:
+        """v1.3 vision 锚点复用验证通过 → 置信回升（P2-9）"""
+        if (action.type == ActionType.CLICK_XY
+                and action.params.get("path_method") == "vision_anchor"):
+            self.learner.record_anchor_success(action.target or "")
 
     def _record(self, step: int, action: Action, observation: Observation,
                 success: bool, error: Optional[str], decided_by: str) -> None:

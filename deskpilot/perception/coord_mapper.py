@@ -44,6 +44,41 @@ class CoordMapper:
         return (int(round(x * sx)), int(round(y * sy)), int(round(w * sx)), int(round(h * sy)))
 
 
+# ── v1.5 归一化比例坐标（docs/17 §3.2）───────────────────────────
+
+
+def to_ratio(xy: tuple[int, int], cal_size: tuple[int, int]) -> tuple[float, float]:
+    """绝对坐标 → 归一化比例坐标 [0.0, 1.0]（标定时刻调用）"""
+    cw, ch = cal_size
+    return (round(xy[0] / cw, 5) if cw else 0.0,
+            round(xy[1] / ch, 5) if ch else 0.0)
+
+
+def from_ratio(ratio: tuple[float, float],
+               current_size: tuple[int, int]) -> tuple[int, int]:
+    """归一化比例坐标 → 绝对坐标（运行时按当前窗口尺寸换算）"""
+    cw, ch = current_size
+    return (int(round(ratio[0] * cw)), int(round(ratio[1] * ch)))
+
+
+def rect_to_ratio(bbox: tuple[int, int, int, int],
+                  cal_size: tuple[int, int]) -> tuple[float, float, float, float]:
+    """bbox (x,y,w,h) → 归一化比例形态"""
+    cw, ch = cal_size
+    if not cw or not ch:
+        return (0.0, 0.0, 0.0, 0.0)
+    return (round(bbox[0] / cw, 5), round(bbox[1] / ch, 5),
+            round(bbox[2] / cw, 5), round(bbox[3] / ch, 5))
+
+
+def rect_from_ratio(ratio_bbox: tuple[float, float, float, float],
+                    current_size: tuple[int, int]) -> tuple[int, int, int, int]:
+    """归一化比例 bbox → 绝对 bbox"""
+    cw, ch = current_size
+    return (int(round(ratio_bbox[0] * cw)), int(round(ratio_bbox[1] * ch)),
+            int(round(ratio_bbox[2] * cw)), int(round(ratio_bbox[3] * ch)))
+
+
 def get_system_dpi() -> int:
     """获取系统主显示器 DPI（失败返回 96；惰性导入保证非 Windows 可 import）"""
     try:  # pragma: no cover - 依赖真实系统

@@ -41,13 +41,27 @@ class SoftwareProfileStore:
     # ── 分层读取 ─────────────────────────────────────────────────────
 
     async def get_by_app_name(self, app_name: str) -> Optional[SoftwareProfile]:
-        """按应用名分层获取 Profile（L1→L2→L3）；失效/未命中返回 None"""
+        """按应用名分层获取 Profile（L1→L2→L3）；失效/未命中返回 None
+
+        v2.0 分片路由（docs/14 §7.1）：发现同名分片目录 → 委托
+        ShardedProfileStore 读 core（目录优先，同名单文件视为迁移残留）。
+        """
         key = app_name.strip()
 
         # L1 内存
         cached = self.memory_cache.get(key)
         if cached is not None and self._is_fresh(cached):
             return cached
+
+        # 分片目录形态探测（docs/14 R1：布局与 schema 解耦）
+        if (self.cache_dir / _sanitize_name(key)).is_dir():
+            from deskpilot.profile.sharding import ShardedProfileStore
+            sharded = ShardedProfileStore(cache_dir=str(self.cache_dir),
+                                          ttl_seconds=self.ttl_seconds)
+            core = await sharded.get_core(key)
+            if core is not None:
+                self.memory_cache[key] = core
+            return core
 
         # L2 磁盘
         path = self._path_for(key)
@@ -61,7 +75,19 @@ class SoftwareProfileStore:
         return await self._fetch_remote(key)
 
     async def save(self, profile: SoftwareProfile) -> None:
-        """保存 Profile：L1 内存 + L2 磁盘（原子写 tmp→rename，旧版 .bak 回退）"""
+        """保存 Profile：L1 内存 + L2 磁盘（原子写 tmp→rename，旧版 .bak 回退）
+
+        分片路由（docs/14 §7.1 审查 M1）：同名分片目录存在时写 core，
+        不允许写回单文件造成双份数据发散。
+        """
+        if (self.cache_dir / _sanitize_name(profile.app_name.strip())).is_dir():
+            from deskpilot.profile.sharding import ShardedProfileStore
+            sharded = ShardedProfileStore(cache_dir=str(self.cache_dir),
+                                          ttl_seconds=self.ttl_seconds)
+            await sharded.save_core(profile)
+            self.memory_cache[profile.app_name.strip()] = profile
+            return
+
         self.memory_cache[profile.app_name.strip()] = profile
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         path = self._path_for(profile.app_name)
@@ -78,11 +104,29 @@ class SoftwareProfileStore:
         logger.info("Profile 已保存: %s", path)
 
     async def list_all(self) -> list[SoftwareProfile]:
-        """列出磁盘上所有 Profile（解析失败的跳过）"""
+        """列出磁盘上所有 Profile（解析失败的跳过）
+
+        分片聚合（docs/14 §7.1 审查 M1）：目录形态以 core.json 代表该应用，
+        保证 manager 应用发现 / CLI list / MCP 列表不丢应用。
+        """
         if not self.cache_dir.exists():
             return []
         profiles: list[SoftwareProfile] = []
+        sharded_apps: set[str] = set()
+        # 目录形态（layout 2.0）
+        for d in sorted(self.cache_dir.iterdir()):
+            if d.is_dir() and (d / "core.json").exists():
+                from deskpilot.profile.sharding import ShardedProfileStore
+                sharded = ShardedProfileStore(cache_dir=str(self.cache_dir),
+                                              ttl_seconds=self.ttl_seconds)
+                core = await sharded.get_core(d.name)
+                if core is not None:
+                    profiles.append(core)
+                    sharded_apps.add(_sanitize_name(core.app_name))
+        # 单文件形态（跳过已被分片目录覆盖的同名应用）
         for path in sorted(self.cache_dir.glob("*.json")):
+            if path.stem in sharded_apps:
+                continue
             profile = self._load_from_disk(path)
             if profile is not None:
                 profiles.append(profile)
@@ -121,7 +165,13 @@ class SoftwareProfileStore:
         return profile
 
     def _is_fresh(self, profile: SoftwareProfile) -> bool:
-        """TTL 新鲜度检查（inspected_at + ttl > now）"""
+        """TTL 新鲜度检查（inspected_at + ttl > now）
+
+        经验沉淀豁免（docs/12 §5.4）：含 learned/candidate 条目的 Profile
+        不受 TTL 整体淘汰——学习行为不应被探查时间戳连坐淘汰。
+        """
+        if profile.has_experience_entries:
+            return True
         if self.ttl_seconds <= 0:
             return True
         inspected = profile.inspected_at
@@ -133,8 +183,39 @@ class SoftwareProfileStore:
         return (now - inspected).total_seconds() < self.ttl_seconds
 
     async def _fetch_remote(self, app_name: str) -> Optional[SoftwareProfile]:
-        """L3 远程社区共享（14 天内不实现，预留接口）"""
-        return None
+        """L3 远程社区共享（docs/15 最小闭环）：本地目录模拟注册表实现
+
+        链路：按 process_name/app_name 检索 manifest → sha256 完整性校验 →
+        schema 兼容判定（C07）→ 安全处置（来源降权，docs/15 §4）→
+        落盘 L2 供后续命中。任何失败均静默返回 None，回退本地探查链路。
+        """
+        settings = get_settings()
+        if not settings.registry_enabled:
+            return None
+        try:
+            from deskpilot.profile.registry import LocalDirRegistry, secure_remote_profile
+
+            registry = LocalDirRegistry()
+            entry = registry.search(app_name)
+            if entry is None:
+                return None
+            payload = registry.download(entry)
+            if payload is None:
+                return None  # sha256 校验失败/文件缺失，视为未命中
+            profile = SoftwareProfile.model_validate_json(payload)
+            if not profile.is_schema_compatible:
+                logger.warning("L3 远程 Profile schema 不兼容（%s），回退本地探查: %s",
+                               profile.schema_version, app_name)
+                return None
+            profile = secure_remote_profile(profile)
+            profile.inspected_at = datetime.now()  # 下载时刻为 TTL 基准
+            await self.save(profile)  # 落盘 L1/L2，后续访问直接命中
+            logger.info("L3 命中：已下载社区 Profile %s rev=%d（revision=%d）",
+                        profile.app_name, entry.profile_revision, entry.profile_revision)
+            return profile
+        except Exception as e:
+            logger.warning("L3 拉取失败（回退本地探查）: %s", e)
+            return None
 
 
 class ProfileLoader:
@@ -154,8 +235,21 @@ class ProfileLoader:
         return ProfileConsumer(profile).get_action_space_summary()
 
     async def load_for_execution(self, app_name: str, action_intent: str):
-        """执行时按需加载目标元素；Profile/元素缺失返回 None（调用方降级）"""
+        """执行时按需加载目标元素；Profile/元素缺失返回 None（调用方降级）
+
+        分片分支（docs/14 §6.3）：目录形态应用按意图先检索命中分片，
+        在 core+命中分片合成视图上做四策略查找。
+        """
         from deskpilot.profile.consumer import ProfileConsumer
+
+        if (self.profile_store.cache_dir / _sanitize_name(app_name.strip())).is_dir():
+            from deskpilot.profile.sharding import ShardedProfileStore
+            sharded = ShardedProfileStore(cache_dir=str(self.profile_store.cache_dir),
+                                          ttl_seconds=self.profile_store.ttl_seconds)
+            view = await sharded.build_execution_view(app_name, action_intent)
+            if view is None:
+                return None
+            return ProfileConsumer(view).get_element_for_action(action_intent)
 
         profile = await self.profile_store.get_by_app_name(app_name)
         if profile is None:

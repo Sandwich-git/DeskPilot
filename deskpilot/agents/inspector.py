@@ -1,16 +1,22 @@
 """InspectorAgent：陌生软件探查（docs/03 §3.3，核心差异化）。
 
 运行时 UIA 探查 → 生成结构化 SoftwareProfile（完全离线，不依赖 LLM）。
-流程：窗口元数据 → 聚焦扫描 → 菜单结构（C01 安全展开）→ 快捷键提取
-      → 功能区聚类 → completeness 评分（C08）→ 视觉兜底标记（C02）。
+流程：窗口元数据 → 聚焦扫描（含容器/设值域/区域谱系标注）→ 菜单结构
+      （C01 安全展开，支持受控深度）→ 快捷键提取 → 功能区聚类（树优先）
+      → completeness 评分（C08）→ 视觉兜底标记（C02）。
 
 鲁棒性设计：
-- C01：每展开一个顶级菜单后立即 Esc 关闭 + 200ms 稳定等待 + 焦点恢复校验；
-      仅展开 MenuBar 直接子项（白名单），不点击任何子菜单项
+- C01：每展开一个顶级菜单后立即收起 + 稳定等待 + 焦点恢复校验；
+      深度探查仅对带 ExpandCollapse Pattern 的子菜单程序化展开（白名单）
 - C04：展开期间检测进程新增顶层窗口（意外弹窗），计数 ≥3 时中止菜单探查，
       返回 coverage=partial 的部分 Profile
-- C02：UIA 可交互元素 <10 时标记 uia_coverage=low（视觉兜底分支桩，Day 7+ OmniParser）
+- C02：UIA 可交互元素 <30 或内容区元素密度不足时标记 uia_coverage=low，
+      并在 inspection_hint 给出视觉标定通道指引（calibrate 衔接）；
+      v1.3 密度判定修复"元素够但全在外壳层"的误判（PTrade 整改）
 - C06：title_pattern 动态段（文件名/数字/路径）通配为 *，进程名为主键
+
+探测问题修复批次：容器元数据落盘（virtualized_containers）、滚动容器描述符
+（scroll_descriptors）、真实 DPI 采集、辅助窗口枚举（auxiliary_windows）。
 """
 from __future__ import annotations
 
@@ -21,11 +27,14 @@ from typing import Optional
 
 from deskpilot.core.window_manager import WindowManager
 from deskpilot.perception.uia_scanner import UIAFocusScanner
+from deskpilot.profile.app_families import detect_family
 from deskpilot.profile.models import (
     CalibrationInfo,
+    ContainerInfo,
     LaunchMethod,
     MenuPath,
     Region,
+    ScrollDescriptor,
     Shortcut,
     SoftwareProfile,
     UIAElement,
@@ -41,8 +50,9 @@ _SHORTCUT_RE = re.compile(
 # 菜单名加速器后缀：(Ctrl+S) / （Ctrl+S） / \tCtrl+S
 _ACCEL_SUFFIX_RE = re.compile(r"[\(（][^()（）]*[\)）]|\t.*$")
 
-# C02 视觉兜底触发阈值
-LOW_UIA_COVERAGE_THRESHOLD = 10
+# C02 视觉兜底触发阈值（双通道视觉补全口径：提高到 30，使半自绘软件
+# 也能获得视觉补全；高覆盖软件（≥30 可交互元素）不触发，行为不变）
+LOW_UIA_COVERAGE_THRESHOLD = 30
 # C04 弹窗中断上限
 MAX_POPUP_INTERRUPTS = 3
 # C01 菜单展开稳定等待（秒）
@@ -53,24 +63,60 @@ class InspectorAgent:
     """软件探查 Agent（签名依据 docs/03 §3.3）"""
 
     def __init__(self, config=None, uia_scanner: Optional[UIAFocusScanner] = None,
-                 window_manager: Optional[WindowManager] = None):
+                 window_manager: Optional[WindowManager] = None,
+                 vision_filler=None):
         self.config = config
         self.uia_scanner = uia_scanner or UIAFocusScanner()
         self.window_manager = window_manager or WindowManager()
+        self.vision_filler = vision_filler  # 可注入（单测 mock）；缺省懒装配
 
     # ── 主流程 ───────────────────────────────────────────────────────
 
-    async def inspect(self, hwnd: int, app_name_hint: str = "") -> SoftwareProfile:
-        """探查一个陌生软件窗口，生成 SoftwareProfile（完全离线）"""
+    async def inspect(self, hwnd: int, app_name_hint: str = "",
+                      max_menu_depth: int = 2, deep: bool = False) -> SoftwareProfile:
+        """探查一个陌生软件窗口，生成 SoftwareProfile（完全离线）
+
+        max_menu_depth：菜单探查深度（2=顶级+一级子菜单，默认保持原行为；
+        3=受控深度探查，仅对带 ExpandCollapse Pattern 的子菜单展开）。
+        deep：v1.3 受控多页探查（P-05）——仅对带 SelectionItem Pattern 的
+        TabItem 白名单逐页选中+扫描，产出 page_snapshots；需配置
+        deep_inspect_enabled=True 且显式传入 deep=True 才生效。
+        """
         # ① 窗口元数据
         meta = self.window_manager.get_window_meta(hwnd)
         app_name = app_name_hint or self._derive_app_name(meta.process_name, meta.title)
 
-        # ② 聚焦扫描（可交互元素 + 虚拟化容器）
-        elements = await self.uia_scanner.scan(hwnd)
+        # ② 双通道并行预取（docs/16 §2.3）：UIA 扫描 ∥ 截图捕获
+        #    截图廉价且是视觉通道的输入，预先并行避免触发后等待
+        uia_task = asyncio.ensure_future(self.uia_scanner.scan_with_meta(hwnd))
+        shot_task = asyncio.ensure_future(self._capture_screenshot(hwnd))
+        try:
+            elements, containers_meta = await uia_task
+        except Exception:
+            shot_task.cancel()
+            raise
+        shot_png = await shot_task  # _capture_screenshot 内部吞异常，失败为 None
 
-        # ③ 菜单结构（C01 安全展开 + C04 弹窗中断检测）
-        menu_paths, menu_coverage = await asyncio.to_thread(self._detect_menus, hwnd)
+        containers = [ContainerInfo(
+            control_type=c.get("control_type", ""),
+            automation_id=c.get("automation_id"),
+            name=c.get("name"),
+            bounding_rect=tuple(c.get("bounding_rect", (0, 0, 0, 0))),
+            has_scroll=bool(c.get("has_scroll", False)),
+        ) for c in containers_meta]
+        # 滚动容器描述符（v1.2 ScrollDescriptor：容器+方向+触达方式）
+        scroll_descriptors = [ScrollDescriptor(
+            container_name=c.get("name"),
+            automation_id=c.get("automation_id"),
+            control_type=c.get("control_type", ""),
+            directions=c.get("directions") or ["vertical"],
+            method="uia_pattern",
+            has_virtualization=True,
+        ) for c in containers_meta if c.get("has_scroll")]
+
+        # ③ 菜单结构（C01 安全展开 + C04 弹窗中断检测，支持受控深度）
+        menu_paths, menu_coverage = await asyncio.to_thread(
+            self._detect_menus, hwnd, max_menu_depth)
 
         # ④ 快捷键提取（AcceleratorKey + 菜单名后缀解析）
         shortcuts = self._extract_shortcuts(elements, menu_paths)
@@ -81,19 +127,76 @@ class InspectorAgent:
         # ⑥ title_pattern 生成（C06）
         title_pattern = self.build_title_pattern(meta.title)
 
-        # ⑦ completeness 评分（C08）
+        # ⑧ completeness 评分（C08）+ v1.3 维度分解与弱项提报
         completeness = self.compute_completeness(len(menu_paths), len(shortcuts), len(elements))
+        cal_for_density = self._calibration(hwnd)
+        content_count, content_density = self.compute_content_density(
+            elements, cal_for_density.window_size)
+        has_menubar = bool(regions.get("menubar")) if regions else False
+        breakdown = self.compute_completeness_breakdown(
+            len(menu_paths), len(shortcuts), len(elements),
+            content_density, has_menubar=has_menubar)
 
-        # ⑧ C02 视觉兜底标记
-        uia_coverage = "high" if len(elements) >= LOW_UIA_COVERAGE_THRESHOLD else "low"
+        # ⑨ C02 视觉兜底标记 + 双通道视觉补全（docs/16 §2.3）
+        #    v1.3 密度判定（P-01）：计数 OR 内容区密度任一不达标即 low，
+        #    修复"28 个元素全在外壳层却判 high"的阈值误判
+        settings = self._settings()
+        uia_count = len(elements)  # 判定口径：纯 UIA 元素数（视觉补全不掩盖信号）
+        low_by_count = uia_count < LOW_UIA_COVERAGE_THRESHOLD
+        low_by_density = (settings.inspector_density_check
+                          and (content_count < settings.inspector_min_content_elements
+                               or content_density < 1.0))
+        uia_coverage = "low" if (low_by_count or low_by_density) else "high"
+        inspection_hint = ""
+        vision_fallback_used = False
         if uia_coverage == "low":
-            logger.warning("UIA 可交互元素不足（%d < %d），标记 uia_coverage=low（C02 视觉兜底待启用）",
-                           len(elements), LOW_UIA_COVERAGE_THRESHOLD)
+            elements, vision_added, vision_mode = await self._vision_fallback(
+                hwnd, elements, shot_png)
+            if vision_added:
+                vision_fallback_used = True
+                inspection_hint = (f"UIA 信号稀疏，视觉通道已补全 {vision_added} 个元素"
+                                   f"（source=vision/fused，CLICK_XY + 缩放守卫口径）")
+            elif vision_mode == "host":
+                inspection_hint = ("UIA 可交互元素不足，建议走视觉标定通道："
+                                   "deskpilot_calibrate 获取截图 → 宿主视觉理解 → "
+                                   "deskpilot_commit_calibration 回写元素")
+            else:
+                inspection_hint = ("UIA 可交互元素不足；本地视觉通道不可用且宿主无视觉能力，"
+                                   "建议依赖快捷键/剪贴板通道或人工导入 Profile")
+            logger.warning("UIA 可交互元素不足（%d < %d 或内容区密度不足："
+                           "content=%d density=%.2f），uia_coverage=low（C02）",
+                           uia_count, LOW_UIA_COVERAGE_THRESHOLD,
+                           content_count, content_density)
 
-        # 窗口尺寸/DPI 标定
+        # ⑨-b v1.3 匿名标签页提报（P-03）：类名/空名 TabItem → 宿主标定/标注回填语义
+        anonymous = self.detect_anonymous_tabs(elements)
+        if anonymous:
+            tab_hint = (f"发现 {len(anonymous)} 个匿名标签页（名称为类名/空），"
+                        "建议标定后用 deskpilot_annotate 回填语义")
+            inspection_hint = f"{inspection_hint}\n{tab_hint}" if inspection_hint else tab_hint
+
+        # ⑩ 应用族识别（P0-2：常识快捷键兜底依据）
+        app_family = detect_family(meta.process_name, meta.class_name, meta.title)
+
+        # 窗口尺寸/真实 DPI 标定
         cal = self._calibration(hwnd)
 
+        # 辅助窗口枚举（多窗口软件元数据，JIT 增量探查依据）
+        auxiliary = self._auxiliary_windows(hwnd)
+
+        # Profile 级语义标签（区域谱系规则标注前缀，分片检索预埋）
+        semantic_tags = sorted({el.semantic_tag.split("/")[0]
+                                for el in elements if el.semantic_tag})
+
         coverage = "full" if menu_coverage == "full" else "partial"
+        # v1.3 弱项清单：breakdown 中得分 <0.3 的维度（content/vision 另判）
+        weakness = [dim for dim, score in breakdown.items()
+                    if score < 0.3 and dim in ("menu", "shortcut", "density")]
+        if low_by_density:
+            weakness.append("content_density")
+        # 低覆盖且视觉通道未补全 → 视觉能力缺口（探查期 vision_calibrated 必为 False）
+        if uia_coverage == "low" and not vision_fallback_used:
+            weakness.append("vision")
         profile = SoftwareProfile(
             app_name=app_name,
             process_name=meta.process_name,
@@ -105,19 +208,94 @@ class InspectorAgent:
             menu_structure=menu_paths,
             known_shortcuts=shortcuts,
             functional_regions=regions,
+            virtualized_containers=containers,
+            scroll_descriptors=scroll_descriptors,
             calibration_info=cal,
             completeness=round(completeness, 3),
             coverage=coverage,
             uia_coverage=uia_coverage,
+            app_family=app_family,
+            semantic_tags=semantic_tags,
+            auxiliary_windows=auxiliary,
+            inspection_hint=inspection_hint,
+            vision_fallback_used=vision_fallback_used,
+            completeness_breakdown=breakdown,
+            coverage_weakness=sorted(set(weakness)),
+            content_density=round(content_density, 3),
+            anonymous_tabs=anonymous,
         )
-        logger.info("探查完成: %s（元素=%d, 菜单=%d, 快捷键=%d, completeness=%.2f, coverage=%s）",
-                    app_name, len(elements), len(menu_paths), len(shortcuts), completeness, coverage)
+        # v1.3 受控多页探查（P-05）：逐页快照摘要，供宿主逐页标定
+        if deep and self._settings().deep_inspect_enabled:
+            try:
+                profile.page_snapshots = await asyncio.to_thread(
+                    self._deep_pages, hwnd, elements)
+            except Exception as e:
+                logger.warning("deep 探查异常降级（不影响主 Profile）: %s", e)
+        logger.info("探查完成: %s（元素=%d, 菜单=%d, 快捷键=%d, 容器=%d, 滚动=%d, "
+                    "completeness=%.2f, coverage=%s, family=%s）",
+                    app_name, len(elements), len(menu_paths), len(shortcuts),
+                    len(containers), len(scroll_descriptors),
+                    completeness, coverage, app_family)
         return profile
+
+    # ── 双通道视觉补全（docs/16 §2.3）───────────────────────────
+
+    @staticmethod
+    async def _capture_screenshot(hwnd: int) -> Optional[bytes]:
+        """并行预取客户区截图（廉价操作）；任何失败静默返回 None，不影响主流程"""
+        try:
+            from deskpilot.perception.screenshot import ScreenCapture
+
+            return await asyncio.to_thread(ScreenCapture().capture_client, hwnd)
+        except Exception as e:
+            logger.debug("探查期截图预取失败（视觉通道跳过）: %s", e)
+            return None
+
+    async def _vision_fallback(self, hwnd: int, elements: list[UIAElement],
+                               shot_png: Optional[bytes]) -> tuple[list[UIAElement], int, str]:
+        """UIA 稀疏时的视觉补全（仅在探查期触发，vision_calibrated 不置位）。
+
+        Returns: (融合后元素列表, 视觉新增数, 模式)
+        模式: "omni"（A 轨本地真并行）| "host"（B 轨宿主标定信号）| "none"
+
+        回退铁律：视觉通道任何异常静默降级为纯 UIA 结果。
+        """
+        from deskpilot.config import get_settings
+
+        settings = get_settings()
+        if not settings.inspect_vision_fallback:
+            return elements, 0, "none"
+        if settings.omni_enabled and shot_png:
+            # A 轨：本地 OmniParser sidecar 真并行（截图已预取，零等待）
+            try:
+                from deskpilot.perception.element_fusion import ElementFusion
+                from deskpilot.perception.vision_filler import VisionBlindFiller
+
+                filler = self.vision_filler or VisionBlindFiller(
+                    omni_endpoint=settings.omni_endpoint,
+                    timeout=settings.vision_inspect_timeout)
+                vision_els = await asyncio.wait_for(
+                    filler.fill_blind_spots(shot_png, elements),
+                    timeout=settings.vision_inspect_timeout + 1.0)
+                before = len(elements)
+                merged = ElementFusion().merge(elements, vision_els)
+                added = len(merged) - before
+                if added or any(e.source == "fused" for e in merged):
+                    logger.info("A 轨视觉补全完成：新增 %d 个 vision 元素", added)
+                return merged, added, "omni"
+            except Exception as e:
+                logger.warning("A 轨视觉补全失败（降级纯 UIA）: %s", e)
+                return elements, 0, "none"
+        # B 轨：host_reuse 默认——探查不阻塞，仅发标定信号由宿主异步回写
+        return elements, 0, "host"
 
     # ── 菜单结构检测（C01 + C04）────────────────────────────────────
 
-    def _detect_menus(self, hwnd: int) -> tuple[list[MenuPath], str]:
+    def _detect_menus(self, hwnd: int, max_menu_depth: int = 2) -> tuple[list[MenuPath], str]:
         """展开 MenuBar 顶级项采集子菜单（同步，运行于工作线程）。
+
+        max_menu_depth ≥3 时对带 ExpandCollapse Pattern 的子菜单程序化深探
+        （白名单策略，不 Click 任何子项）。
 
         Returns: (menu_paths, coverage) coverage: "full" | "partial"（C04 中断）
         """
@@ -126,7 +304,22 @@ class InspectorAgent:
         except ImportError:  # pragma: no cover
             return [], "partial"
 
-        root = auto.ControlFromHandle(hwnd)
+        try:
+            import win32gui
+
+            if not win32gui.IsWindow(hwnd):
+                return [], "partial"  # 无效句柄前置拦截：ControlFromHandle 对
+                                      # 非窗口句柄可能 C 层崩溃，不可依赖 try 捕获
+            try:
+                # 工作线程（asyncio.to_thread）无 COM 初始化，显式初始化防崩溃
+                import pythoncom
+
+                pythoncom.CoInitialize()
+            except Exception:
+                pass
+            root = auto.ControlFromHandle(hwnd)
+        except Exception:
+            root = None  # COM 异常防御（探测修复批次）
         if root is None:
             return [], "partial"
 
@@ -149,6 +342,7 @@ class InspectorAgent:
             top_name = self.clean_menu_name(item.Name)
             if not top_name:
                 continue
+            top_mnemonic = self._mnemonic_of(item)  # P0-4：顶级菜单助记符
             expand_pattern = None
             try:
                 # C01：优先 ExpandCollapse Pattern 程序化展开（免焦点/免鼠标，比 Click 可靠）
@@ -159,15 +353,27 @@ class InspectorAgent:
                     item.Click()
                 self._sleep(MENU_SETTLE_SECONDS)
 
-                sub_items = self._collect_popup_items(root, auto)
+                sub_items, _popup_key = self._collect_popup_items(root, auto)
                 if sub_items:
-                    for sub_name, accel in sub_items:
+                    for sub_control, sub_name, accel, sub_mnemonic in sub_items:
                         shortcut = self.parse_shortcut(accel) or self.parse_shortcut_from_name(sub_name)
+                        # P0-4：两级助记符齐全才记录助记符链（缺一则置 None，planner 跳过）
+                        mnemonics = ([top_mnemonic, sub_mnemonic]
+                                     if top_mnemonic and sub_mnemonic else None)
                         paths.append(MenuPath(
                             path=[top_name, self.clean_menu_name(sub_name)],
                             shortcut=shortcut,
+                            mnemonics=mnemonics,
                             confidence=1.0,
                         ))
+                        # 受控深度探查（默认 depth=2 不进入，行为不变）
+                        if max_menu_depth >= 3 and sub_control is not None:
+                            popup_interrupts = self._expand_submenu(
+                                sub_control, [top_name, self.clean_menu_name(sub_name)],
+                                depth=2, max_depth=max_menu_depth, paths=paths,
+                                root=root, auto=auto, pid=pid,
+                                windows_before=windows_before,
+                                popup_interrupts=popup_interrupts)
                 else:
                     # 无弹出菜单：顶级项本身可能是动作项或弹窗中断（C04）
                     if self._has_new_process_window(pid, windows_before):
@@ -195,6 +401,59 @@ class InspectorAgent:
                 return paths, "partial"
 
         return paths, "full"
+
+    def _expand_submenu(self, item, prefix_path: list[str], depth: int, max_depth: int,
+                        paths: list[MenuPath], root, auto, pid: int,
+                        windows_before: set[int], popup_interrupts: int,
+                        seen_menus: Optional[set] = None) -> int:
+        """受控深度菜单探查：仅对带 ExpandCollapse Pattern 的子项程序化展开。
+
+        白名单策略（C01 延伸）：无 Pattern 的子项一律不碰，避免误触动作项；
+        每层展开后 Collapse 收起；异常静默降级。返回更新后的弹窗中断计数。
+        """
+        if depth >= max_depth or popup_interrupts >= MAX_POPUP_INTERRUPTS:
+            return popup_interrupts
+        seen_menus = seen_menus if seen_menus is not None else set()
+        pattern = None
+        try:
+            pattern = item.GetPattern(auto.PatternId.ExpandCollapsePattern)
+        except Exception:
+            return popup_interrupts
+        if pattern is None:
+            return popup_interrupts
+        try:
+            pattern.Expand()
+            self._sleep(MENU_SETTLE_SECONDS)
+            sub_items, popup_key = self._collect_popup_items(root, auto, skip=seen_menus)
+            if popup_key is not None:
+                seen_menus.add(popup_key)
+            if sub_items:
+                for sub_control, sub_name, accel, sub_mnemonic in sub_items:
+                    name = self.clean_menu_name(sub_name)
+                    if not name:
+                        continue
+                    paths.append(MenuPath(
+                        path=prefix_path + [name],
+                        shortcut=self.parse_shortcut(accel) or self.parse_shortcut_from_name(sub_name),
+                        confidence=0.9,  # 深探路径置信度降档
+                    ))
+                    if sub_control is not None:
+                        popup_interrupts = self._expand_submenu(
+                            sub_control, prefix_path + [name], depth + 1, max_depth,
+                            paths, root, auto, pid, windows_before,
+                            popup_interrupts, seen_menus)
+            elif self._has_new_process_window(pid, windows_before):
+                popup_interrupts += 1
+                logger.warning("深探期间检测到意外弹窗（C04），计数=%d", popup_interrupts)
+        except Exception as e:
+            logger.debug("子菜单深探异常: %s", e)
+        finally:
+            try:
+                pattern.Collapse()
+            except Exception:
+                pass
+            self._sleep(0.1)
+        return popup_interrupts
 
     @staticmethod
     def _ct(control) -> str:
@@ -231,36 +490,109 @@ class InspectorAgent:
         return None
 
     @staticmethod
-    def _collect_popup_items(root, auto) -> list[tuple[str, str]]:
-        """采集当前展开的弹出菜单项 [(名称, AcceleratorKey)]。
+    def _collect_popup_items(root, auto,
+                             skip: Optional[set] = None) -> tuple[list[tuple], object]:
+        """采集当前展开的弹出菜单项 [(控件, 名称, AcceleratorKey, 助记符)]（P0-4）。
 
         弹窗可能在应用窗口树下，也可能是独立顶层窗口（WinUI 弹出），
-        依次从应用根、桌面根两处搜索 MenuControl。
+        依次从应用根、桌面根两处搜索 MenuControl；skip 用于深探时排除
+        已采集过的菜单（按 NativeWindowHandle 去重，不可得时回退 id）。
+        第二个返回值为本次命中菜单的去重键（未命中为 None）。
         """
-        items: list[tuple[str, str]] = []
+        skip = skip or set()
         candidates = [root]
         try:
             candidates.append(auto.GetRootControl())
         except Exception:
             pass
-        for scope in candidates:
+        # 修复（v1.3 回归排查）：tuple + generator 会抛 TypeError 被外层吞掉，
+        # 导致菜单采集静默全灭；必须先物化为 tuple 再拼接
+        scopes = ((True, candidates[0]),) + tuple(
+            (False, s) for s in candidates[1:])
+        for deep, scope in scopes:
+            for popup in InspectorAgent._find_menus_in(scope, auto, deep=deep):
+                try:
+                    key = popup.NativeWindowHandle
+                except Exception:
+                    key = None
+                key = key if key else id(popup)
+                if key in skip:
+                    continue
+                items: list[tuple] = []
+                try:
+                    for child in popup.GetChildren():
+                        if InspectorAgent._ct(child) == "MenuItem":
+                            accel = ""
+                            try:
+                                accel = child.AcceleratorKey or ""
+                            except Exception:
+                                pass
+                            items.append((child, child.Name or "", accel,
+                                          InspectorAgent._mnemonic_of(child)))
+                except Exception:
+                    continue
+                if items:
+                    return items, key
+        return [], None
+
+    @staticmethod
+    def _find_menus_in(scope, auto, deep: bool = True) -> list:
+        """搜索 scope 下的 MenuControl（深探需枚举多个并列弹出菜单）。
+
+        应用窗口树内用受限递归枚举（深）；桌面根用单点快搜（浅，
+        WinUI 独立弹窗场景），避免全桌面深遍历的性能风险。
+        """
+        if not deep:
             try:
                 popup = scope.Control(ControlType=auto.ControlType.MenuControl, searchDepth=10)
-                if not popup.Exists(0.5, 0.1):
-                    continue
-                for child in popup.GetChildren():
-                    if InspectorAgent._ct(child) == "MenuItem":
-                        accel = ""
-                        try:
-                            accel = child.AcceleratorKey or ""
-                        except Exception:
-                            pass
-                        items.append((child.Name or "", accel))
-                if items:
-                    return items
+                return [popup] if popup.Exists(0.5, 0.1) else []
             except Exception:
-                continue
-        return items
+                return []
+        found: list = []
+
+        def walk(ctrl, depth: int) -> None:
+            if depth > 10 or len(found) >= 8:
+                return
+            try:
+                children = ctrl.GetChildren()
+            except Exception:
+                return
+            for c in children:
+                if len(found) >= 8:
+                    return
+                if InspectorAgent._ct(c) == "Menu":
+                    found.append(c)
+                else:
+                    walk(c, depth + 1)
+
+        walk(scope, 0)
+        return found
+
+    @staticmethod
+    def _mnemonic_of(control) -> str:
+        """提取控件的 Alt 助记字符（P0-4）。
+
+        优先 UIA AccessKey（可能带修饰键前缀，如 "Alt+F" → "F"）；
+        缺失时回退菜单名中的 & 标记（"&文件" → "F" 不可得时返回空，
+        中文菜单无拉丁助记符属正常情况）。
+        """
+        access = ""
+        try:
+            access = (control.AccessKey or "").strip()
+        except Exception:
+            pass
+        if access:
+            token = access.replace("+", " ").split()[-1] if "+" in access else access
+            if len(token) == 1:
+                return token.upper()
+        try:
+            raw = control.Name or ""
+            idx = raw.find("&")
+            if 0 <= idx < len(raw) - 1 and raw[idx + 1].isalnum():
+                return raw[idx + 1].upper()
+        except Exception:
+            pass
+        return ""
 
     @staticmethod
     def _menubar_alive(root, auto) -> bool:
@@ -301,7 +633,7 @@ class InspectorAgent:
     # ── 功能区聚类 ───────────────────────────────────────────────────
 
     def _cluster_regions(self, elements: list[UIAElement], hwnd: int) -> dict[str, Region]:
-        """按 Y 轴比例 + 控件类型聚类为 menubar/toolbar/content/statusbar"""
+        """功能区聚类：UIA 树优先（semantic_tag 区域谱系前缀），Y 轴比例兜底"""
         try:
             left, top, right, bot = self.window_manager.get_client_rect(hwnd)
             height = max(1, bot - top)
@@ -309,11 +641,16 @@ class InspectorAgent:
             height = 1080
 
         buckets: dict[str, list[str]] = {"menubar": [], "toolbar": [], "content": [], "statusbar": []}
+        _TAG_REGIONS = {"menubar", "toolbar", "statusbar"}
         for el in elements:
             _x, y, _w, h = el.bounding_rect
             ratio = y / height if height else 0
             el_id = el.automation_id or el.name or el.fallback_id
-            if el.control_type in ("MenuBar", "MenuItem") and ratio < 0.15:
+            # 树优先：祖先链谱系标注（修复固定比例阈值对侧边栏布局的误判）
+            tag_region = el.semantic_tag.split("/")[0] if el.semantic_tag else ""
+            if tag_region in _TAG_REGIONS:
+                buckets[tag_region].append(el_id)
+            elif el.control_type in ("MenuBar", "MenuItem") and ratio < 0.15:
                 buckets["menubar"].append(el_id)
             elif ratio < 0.15 and el.control_type in ("Button", "ToggleButton", "SplitButton", "ComboBox"):
                 buckets["toolbar"].append(el_id)
@@ -331,18 +668,47 @@ class InspectorAgent:
     def _calibration(self, hwnd: int) -> CalibrationInfo:
         try:
             left, top, right, bot = self.window_manager.get_client_rect(hwnd)
-            return CalibrationInfo(window_size=(right - left, bot - top), dpi=96)
+            return CalibrationInfo(window_size=(right - left, bot - top),
+                                   dpi=self._detect_dpi(hwnd))
         except Exception:
-            return CalibrationInfo(window_size=(0, 0), dpi=96)
+            return CalibrationInfo(window_size=(0, 0), dpi=self._detect_dpi(hwnd))
+
+    @staticmethod
+    def _detect_dpi(hwnd: int) -> int:
+        """真实 DPI 采集（修复硬编码 96）：GetDpiForWindow 优先，
+        GetDeviceCaps 回退，均不可用时默认 96"""
+        try:  # pragma: no cover - 依赖真实系统
+            import ctypes
+
+            dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
+            if dpi:
+                return int(dpi)
+        except Exception:
+            pass
+        try:  # pragma: no cover
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            gdi32 = ctypes.windll.gdi32
+            hdc = user32.GetDC(hwnd)
+            if hdc:
+                dpi = gdi32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
+                user32.ReleaseDC(hwnd, hdc)
+                if dpi:
+                    return int(dpi)
+        except Exception:
+            pass
+        return 96
 
     # ── 纯逻辑工具（可单测）────────────────────────────────────────
 
     @staticmethod
     def clean_menu_name(name: str) -> str:
-        """清理菜单名：去除加速器后缀与首尾空白"""
+        """清理菜单名：去除加速器后缀、& 助记标记与首尾空白"""
         if not name:
             return ""
-        return _ACCEL_SUFFIX_RE.sub("", name).strip()
+        cleaned = _ACCEL_SUFFIX_RE.sub("", name).replace("&", "")
+        return cleaned.strip()
 
     @staticmethod
     def parse_shortcut(text: str) -> Optional[str]:
@@ -410,6 +776,211 @@ class InspectorAgent:
         density_score = min(1.0, element_count / 30)
         return 0.4 * menu_score + 0.3 * shortcut_score + 0.3 * density_score
 
+    # ── v1.3 探查可信扩展（PTrade 整改批次）────────────────────
+
+    @staticmethod
+    def _settings():
+        from deskpilot.config import get_settings
+
+        return get_settings()
+
+    @staticmethod
+    def compute_content_density(elements: list[UIAElement],
+                                window_size: tuple[int, int],
+                                px_per_element: int = 80000
+                                ) -> tuple[int, float]:
+        """内容区元素密度（P-01）：剔除外壳层后的元素数 / 标准面积单元。
+
+        内容区口径与 _cluster_regions 一致：semantic_tag 谱系优先，
+        Y 轴比例兜底（0.15~0.92 之间非顶栏类控件）。返回 (content_count, density)，
+        density < 1.0 即判为密度不足（每 px_per_element px² 应≥1 个元素）。
+        """
+        win_w, win_h = window_size
+        if win_w <= 0 or win_h <= 0:
+            win_w, win_h = 2560, 1440  # 尺寸不可得时用常见分辨率兜底
+        height = max(1, win_h)
+        content = 0
+        for el in elements:
+            _x, y, _w, _h = el.bounding_rect
+            ratio = y / height
+            tag_region = el.semantic_tag.split("/")[0] if el.semantic_tag else ""
+            if tag_region == "content":
+                content += 1
+            elif tag_region in ("menubar", "toolbar", "statusbar"):
+                continue
+            elif el.control_type in ("MenuBar", "MenuItem") and ratio < 0.15:
+                continue
+            elif ratio < 0.15 and el.control_type in (
+                    "Button", "ToggleButton", "SplitButton", "ComboBox", "TabItem"):
+                continue
+            elif ratio > 0.92:
+                continue
+            else:
+                content += 1
+        # 内容区面积近似：客户区 × 0.7（0.15~0.92 带）
+        content_area = win_w * win_h * 0.7
+        units = max(1.0, content_area / max(1, px_per_element))
+        return content, content / units
+
+    @staticmethod
+    def compute_completeness_breakdown(menu_count: int, shortcut_count: int,
+                                        element_count: int, content_density: float,
+                                        has_menubar: bool = True) -> dict[str, float]:
+        """C08 维度分解（P-04）：无菜单栏布局时 menu 维不参与加权（权重重归一），
+        避免现代布局应用机械性失分；弱项由调用方按阈值提取。"""
+        menu_score = min(1.0, menu_count / 10)
+        shortcut_score = min(1.0, shortcut_count / 5)
+        density_score = min(1.0, element_count / 30)
+        content_score = min(1.0, max(0.0, content_density))
+        if has_menubar:
+            weighted = (0.4 * menu_score + 0.3 * shortcut_score
+                        + 0.2 * density_score + 0.1 * content_score)
+        else:
+            # 无菜单栏：menu 权重重归一到 shortcut/density/content
+            weighted = (0.45 * shortcut_score + 0.35 * density_score
+                        + 0.20 * content_score)
+            menu_score = -1.0  # 标记 not_applicable（调用方序列化时转文案）
+        return {"menu": round(menu_score, 3), "shortcut": round(shortcut_score, 3),
+                "density": round(density_score, 3), "content": round(content_score, 3),
+                "weighted": round(weighted, 3)}
+
+    @staticmethod
+    def detect_anonymous_tabs(elements: list[UIAElement]) -> list[dict]:
+        """匿名标签页提报（P-03）：名称为空/类名（含点号命名空间）的 TabItem。
+
+        返回 [{index, name, bbox}]，供 inspection_hint 引导宿主标定/标注回填。
+        """
+        tabs = [el for el in elements if el.control_type == "TabItem"]
+        if len(tabs) < 2:
+            return []
+        anonymous: list[dict] = []
+        for i, el in enumerate(tabs):
+            name = (el.name or "").strip()
+            is_anon = (not name) or ("." in name and " " not in name)
+            if is_anon:
+                anonymous.append({"index": i, "name": name,
+                                  "bbox": list(el.bounding_rect)})
+        # 全部同名（懒加载插件批量重名）也视为匿名
+        if not anonymous and len({(el.name or "") for el in tabs}) == 1:
+            anonymous = [{"index": i, "name": (el.name or ""),
+                          "bbox": list(el.bounding_rect)}
+                         for i, el in enumerate(tabs)]
+        return anonymous
+
+    # ── v1.3 受控多页探查（P-05，运行于工作线程）────────────────
+
+    def _deep_pages(self, hwnd: int, base_elements: list[UIAElement],
+                    settle: float = 0.4, max_pages: int = 8) -> list[dict]:
+        """逐页快照：仅对带 SelectionItem Pattern 的 TabItem 白名单选中+扫描。
+
+        安全闸：不 Click 任何动作按钮；C04 同源弹窗检测（新增顶层窗口即中止）；
+        结束恢复初始选中页；任何异常静默降级返回已采集部分。
+        返回 [{index, name, bbox, element_count, new_names}]，不存截图本体。
+        """
+        try:
+            import uiautomation as auto
+        except ImportError:  # pragma: no cover
+            return []
+        try:
+            if not self._window_alive(hwnd):
+                return []
+            root = auto.ControlFromHandle(hwnd)
+            tab_control = root.Control(ControlType=auto.ControlType.TabControl,
+                                       searchDepth=6)
+            if not tab_control.Exists(1, 0.1):
+                return []
+            items = [c for c in tab_control.GetChildren()
+                     if self._ct(c) == "TabItem"][:max_pages]
+            if len(items) < 2:
+                return []
+            # 弹窗检测基线（C04 同源）
+            pid = self._process_id_of(hwnd)
+            windows_before = self._process_window_set(pid)
+            popup_interrupts = 0
+            # 记录初始选中页用于恢复
+            initial_idx = None
+            for i, item in enumerate(items):
+                try:
+                    sel = item.GetPattern(auto.PatternId.SelectionItemPattern)
+                    if sel is not None and sel.CurrentIsSelected:
+                        initial_idx = i
+                        break
+                except Exception:
+                    continue
+            base_names = {(el.name or "") for el in base_elements}
+            snapshots: list[dict] = []
+            for i, item in enumerate(items):
+                pattern = None
+                try:
+                    pattern = item.GetPattern(auto.PatternId.SelectionItemPattern)
+                except Exception:
+                    continue
+                if pattern is None:
+                    continue  # 白名单：无 SelectionItem Pattern 的页不碰
+                try:
+                    pattern.Select()
+                    self._sleep(settle)
+                    if self._has_new_process_window(pid, windows_before):
+                        popup_interrupts += 1
+                        logger.warning("deep 探查检测到意外弹窗（C04），中止")
+                        break
+                    if popup_interrupts >= MAX_POPUP_INTERRUPTS:
+                        break
+                    page_els, _ = self._scan_sync(hwnd)
+                    new_names = sorted({(e.name or "") for e in page_els
+                                        if e.name and e.name not in base_names})[:20]
+                    try:
+                        rect = item.BoundingRectangle
+                        bbox = [rect.left, rect.top,
+                                rect.right - rect.left, rect.bottom - rect.top]
+                    except Exception:
+                        bbox = [0, 0, 0, 0]
+                    snapshots.append({"index": i, "name": item.Name or "",
+                                      "bbox": bbox,
+                                      "element_count": len(page_els),
+                                      "new_names": new_names})
+                except Exception as e:
+                    logger.debug("deep 探查第 %d 页异常（跳过）: %s", i, e)
+            # 恢复初始选中页
+            if initial_idx is not None and initial_idx < len(items):
+                try:
+                    sel = items[initial_idx].GetPattern(
+                        auto.PatternId.SelectionItemPattern)
+                    if sel is not None:
+                        sel.Select()
+                        self._sleep(0.2)
+                except Exception:
+                    pass
+            logger.info("deep 探查完成：%d 页快照", len(snapshots))
+            return snapshots
+        except Exception as e:
+            logger.warning("deep 探查整体异常降级: %s", e)
+            return []
+
+    def _scan_sync(self, hwnd: int) -> tuple[list[UIAElement], list[dict]]:
+        """同步扫描包装（工作线程内避免嵌套事件循环）：scan_with_meta 是协程，
+        此处用新建事件循环运行；失败返回空。"""
+        try:
+            loop = asyncio.new_event_loop()
+            try:
+                return loop.run_until_complete(
+                    self.uia_scanner.scan_with_meta(hwnd))
+            finally:
+                loop.close()
+        except Exception as e:
+            logger.debug("deep 探查同步扫描失败: %s", e)
+            return [], []
+
+    @staticmethod
+    def _window_alive(hwnd: int) -> bool:
+        """窗口存活前置拦截（C 层崩溃防护，双通道批次同源）"""
+        try:  # pragma: no cover - 依赖真实系统
+            import ctypes
+
+            return bool(ctypes.windll.user32.IsWindow(hwnd))
+        except Exception:
+            return True
+
     @staticmethod
     def _derive_app_name(process_name: str, title: str) -> str:
         """从进程名派生应用名（notepad.exe → Notepad）"""
@@ -417,6 +988,32 @@ class InspectorAgent:
             base = process_name.split(".")[0]
             return base.capitalize() if base else (title or "Unknown")
         return title or "Unknown"
+
+    def _auxiliary_windows(self, hwnd: int) -> list[dict]:
+        """辅助窗口枚举：同进程其他可见顶层窗口元数据（title/class，不存易变 hwnd），
+        供多窗口软件 JIT 增量探查定位"""
+        pid = self._process_id_of(hwnd)
+        if not pid:
+            return []
+        aux: list[dict] = []
+        try:  # pragma: no cover - 依赖真实系统
+            import win32gui
+            import win32process
+
+            def cb(h: int, _extra) -> bool:
+                if h != hwnd and win32gui.IsWindowVisible(h):
+                    cls = win32gui.GetClassName(h)
+                    if "SiteBridge" not in cls and "PopupWindow" not in cls:
+                        _, w_pid = win32process.GetWindowThreadProcessId(h)
+                        if w_pid == pid:
+                            aux.append({"title": win32gui.GetWindowText(h),
+                                        "class_name": cls})
+                return True
+
+            win32gui.EnumWindows(cb, None)
+        except Exception:
+            pass
+        return aux
 
     # ── Win32 辅助（C04 弹窗检测）───────────────────────────────────
 

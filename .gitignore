@@ -21,6 +21,10 @@ htmlcov/
 bench_arm_*.log
 *.log
 tmp_tail.txt
+tmp_*.py
+tmp_*.png
+tmp_*.txt
+tmp_*.json
 
 # ===== 构建产物与虚拟环境 =====
 dist/

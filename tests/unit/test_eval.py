@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from deskpilot.eval import judge as judge_mod
@@ -160,3 +162,77 @@ def test_collect_cleanup_processes():
 
 def test_collect_cleanup_processes_empty():
     assert BenchmarkRunner._collect_cleanup_processes([]) == set()
+
+
+# ── waa_state 判定（WAA 移植，WP2）──────────────────────────────
+
+def test_waa_match_modes():
+    assert judge_mod._waa_match("Pacific Standard Time",
+                                "Pacific Standard Time", "exact")[0] is True
+    assert judge_mod._waa_match(["Thomas"], "Thomas", "contains")[0] is True
+    assert judge_mod._waa_match("hello Thomas", "thomas", "contains")[0] is True
+    assert judge_mod._waa_match(["Airbnb", "TripAdvisor"],
+                                ["Airbnb"], "contains_all")[0] is True
+    assert judge_mod._waa_match(["A"], ["C"], "contains_all")[0] is False
+    assert judge_mod._waa_match(False, False, "exact")[0] is True
+    assert judge_mod._waa_match(1, 2, "bogus")[0] is False
+
+
+def test_waa_state_unknown_getter():
+    spec = {"judge": {"type": "waa_state", "getter": "nope",
+                      "expected": "x", "match": "exact"}}
+    verdict = judge_mod.judge(spec, TaskResult.completed([]))
+    assert verdict["passed"] is False
+    assert "未知 waa_state getter" in verdict["reason"]
+
+
+def test_waa_state_degrade_when_getter_none(monkeypatch):
+    monkeypatch.setitem(judge_mod._WAA_STATE_GETTERS,
+                        "system_timezone", lambda spec: None)
+    spec = {"judge": {"type": "waa_state", "getter": "system_timezone",
+                      "expected": "Pacific Standard Time", "match": "contains"}}
+    ok = judge_mod.judge(spec, TaskResult.completed([]))
+    assert ok["passed"] is True and "降级" in ok["reason"]
+    fail = judge_mod.judge(spec, TaskResult.failed("x"))
+    assert fail["passed"] is False
+
+
+def test_waa_state_pass_and_fail(monkeypatch):
+    monkeypatch.setitem(judge_mod._WAA_STATE_GETTERS,
+                        "system_timezone", lambda spec: "Pacific Standard Time")
+    spec = {"judge": {"type": "waa_state", "getter": "system_timezone",
+                      "expected": "Pacific", "match": "contains"}}
+    assert judge_mod.judge(spec, TaskResult.completed([]))["passed"] is True
+    monkeypatch.setitem(judge_mod._WAA_STATE_GETTERS,
+                        "system_timezone", lambda spec: "China Standard Time")
+    assert judge_mod.judge(spec, TaskResult.completed([]))["passed"] is False
+
+
+def test_waa_get_chrome_profile_name(tmp_path):
+    ls = tmp_path / "Local State"
+    ls.write_text(json.dumps(
+        {"profile": {"info_cache": {"Default": {"name": "Thomas"}}}}),
+        encoding="utf-8")
+    got = judge_mod._waa_get_chrome_profile_name({"user_data_dir": str(tmp_path)})
+    assert got == ["Thomas"]
+    assert judge_mod._waa_get_chrome_profile_name(
+        {"user_data_dir": str(tmp_path / "none")}) is None
+
+
+def test_waa_get_chrome_bookmark_urls(tmp_path):
+    default = tmp_path / "Default"
+    default.mkdir()
+    (default / "Bookmarks").write_text(json.dumps(
+        {"roots": {"bookmark_bar": {"children": [
+            {"type": "url", "url": "file:///pages/transformer.html"},
+            {"type": "folder",
+             "children": [{"type": "url", "url": "https://x.com"}]},
+        ]}}}), encoding="utf-8")
+    got = judge_mod._waa_get_chrome_bookmark_urls({"user_data_dir": str(tmp_path)})
+    assert "file:///pages/transformer.html" in got
+    assert "https://x.com" in got
+
+
+def test_waa_pocket_specs_valid():
+    from deskpilot.eval.waa_adapter import validate_all
+    assert validate_all() == {}

@@ -35,12 +35,49 @@ class Settings(BaseSettings):
     screenshot_client_area_only: bool = True
     omni_endpoint: str = "http://127.0.0.1:8933"
     omni_enabled: bool = False                  # MVP 阶段 L2 默认关闭（docs/08 §2.2）
+    # 探查双通道视觉补全（docs/16 §2.3）：UIA 稀疏时自动启用视觉通道
+    # A轨（omni_enabled 时真并行）/ B轨（host_reuse 发标定信号）
+    inspect_vision_fallback: bool = True
+    vision_inspect_timeout: float = 3.0
+    # ── v1.3 PTrade 整改批次：探查可信（密度判定开关与阈值）──
+    inspector_density_check: bool = True          # 内容区元素密度判定总开关（关闭回退纯计数口径）
+    inspector_min_content_elements: int = 3       # 内容区元素数下限（低于即判 low）
+    inspector_content_px_per_element: int = 80000  # 密度标准单元（每 80000px² 应≥1 个元素）
+    inspector_auto_calibrate: bool = True         # 低覆盖时 inspect 自动附截图载荷（宿主 0 额外往返进标定）
+    # ── v1.3 PTrade 整改批次：锚点可信 + 执行闭环特性开关（全部可回滚）──
+    relocator_enabled: bool = True                # 锚点签名失配时自动 relocate
+    executor_click_verify: bool = True            # click_xy 效果验证（区域截图比对）
+    executor_click_retry_max: int = 2             # 验证失败自动重试上限
+    path_replay_enabled: bool = True              # 经验路径重放开关
+    deep_inspect_enabled: bool = False            # 受控多页探查（需显式 deep=True，默认关）
+    # ── v1.4 宿主代答提速批次：批量动作/取证工具/宿主通道重放 ──
+    batch_enabled: bool = True                  # deskpilot_act_batch 批量动作通道总开关
+    batch_max_actions: int = 20                 # 单批动作数上限（防超大负载）
+    host_replay_enabled: bool = True            # deskpilot_replay 宿主通道经验重放开关
+    batch_locate_cache_ms: int = 800            # 批内 locate 截图缓存窗口（verify 不共享，保证前后帧真实）
+    # ── v1.5 坐标换算+感知融合+截图加速（docs/17；全部可回滚）──
+    dhash_enabled: bool = True                  # dHash 感知哈希快筛开关
+    ratio_coord_enabled: bool = True            # 归一化比例坐标换算开关
+    effect_signal_chain_enabled: bool = True    # 多信号融合效果判定框架开关
+    offset_anchor_enabled: bool = True          # 锚点偏移坐标换算开关
+    uia_differ_enabled: bool = True             # UIA 树快照差异检测开关
+    verify_cache_enabled: bool = True           # verify 截图缓存扩展开关
+    render_tier_enabled: bool = True            # 应用渲染层级分类开关
+    baseline_fingerprint_enabled: bool = True   # 基线指纹预计算开关
+    block_diff_enabled: bool = True             # 分块差异检测开关
+    uia_events_enabled: bool = False            # UIA 事件监听开关（默认关，COM 回调线程安全复杂）
+    profile_sync_on_launch: bool = True         # Profile 同步校验开关（首次交互自动触发）
+
     l1_timeout_ms: int = 500                    # 复杂软件 P95（RTX 3060 现实口径）
     l2_timeout_ms: int = 1500
 
     # ── Profile 存储（docs/02 §9）──
     profile_cache_dir: str = "~/.deskpilot/profiles"
     profile_ttl_seconds: int = 3600
+
+    # ── Profile 网络共享（docs/15；L3 远程层，当前为本地目录模拟注册表）──
+    registry_enabled: bool = True
+    registry_dir: str = "~/.deskpilot/registry"
 
     # ── 安全（docs/04）──
     confirm_timeout_seconds: int = 120          # HIGH 风险确认超时默认拒绝
@@ -52,6 +89,10 @@ class Settings(BaseSettings):
     executor_scroll_probe_max: int = 3          # C09 滚轮试探上限
     executor_relocate_max: int = 1              # C10 stale 重定位恰好一次
     action_interval_ms: int = 200               # 动作间隔（UI 稳定等待）
+    # 语义键鼠通道（P0-2/P0-4：常识快捷键库与 Alt 助记符链兜底路径开关）
+    semantic_channels_enabled: bool = True
+    # 剪贴板通道（P0-3）：写入前备份、操作后恢复原内容
+    clipboard_restore: bool = True
     # pyautogui 保险丝（鼠标在屏幕角落时拒绝执行，人工急停通道）；
     # 无人值守评测环境可用 DESKPILOT_EXECUTOR_PYAUTOGUI_FAILSAFE=false 关闭
     executor_pyautogui_failsafe: bool = True

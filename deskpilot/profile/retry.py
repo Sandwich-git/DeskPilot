@@ -84,9 +84,12 @@ class RetryStrategy:
 
     @staticmethod
     def _method_of(action: Action, operation_path: Optional[OperationPath]) -> str:
-        """识别动作所属路径方法"""
+        """识别动作所属路径方法（params.path_method 优先：助记符链/常识兜底等新通道 P0）"""
         if operation_path is not None and operation_path.method:
             return operation_path.method
+        tagged = action.params.get("path_method")
+        if tagged:
+            return str(tagged)
         if action.type == ActionType.PRESS_SHORTCUT:
             return "shortcut"
         if action.type == ActionType.CLICK_MENU:

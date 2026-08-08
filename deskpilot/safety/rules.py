@@ -10,7 +10,8 @@ from deskpilot.models import RiskLevel
 _CRITICAL_TYPES = {"delete_file", "execute_command", "modify_registry",
                    "send_network", "financial_transaction"}
 _HIGH_TYPES = {"write_file", "modify_settings", "install_software"}
-_MEDIUM_TYPES = {"save_file", "type_text", "close_window"}
+# clipboard_write（P0-3）：全局共享资源写入，影响范围超出目标应用 → MEDIUM
+_MEDIUM_TYPES = {"save_file", "type_text", "close_window", "clipboard_write"}
 
 # 敏感关键词黑名单（docs/04 §2.2 层 1）：(关键词, 风险类别)
 SENSITIVE_PATTERNS: list[tuple[str, str]] = [

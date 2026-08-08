@@ -107,3 +107,37 @@ def test_extract_shortcuts_merges_sources():
     assert keys.get("Ctrl+S") == "保存"
     assert keys.get("Ctrl+Shift+S") == "另存为"
     assert len(shortcuts) == 2  # 去重后仅 2 个
+
+
+# ── P0-4：助记符采集 ────────────────────────────────────────────────
+
+class _FakeControl:
+    """模拟 UIA 控件（仅 AccessKey/Name 两个属性）"""
+
+    def __init__(self, access_key="", name=""):
+        self.AccessKey = access_key
+        self.Name = name
+
+
+def test_mnemonic_of_access_key_plain():
+    assert InspectorAgent._mnemonic_of(_FakeControl(access_key="F")) == "F"
+
+
+def test_mnemonic_of_access_key_with_alt_prefix():
+    assert InspectorAgent._mnemonic_of(_FakeControl(access_key="Alt+F")) == "F"
+
+
+def test_mnemonic_of_falls_back_to_ampersand_name():
+    assert InspectorAgent._mnemonic_of(_FakeControl(name="&File")) == "F"
+    assert InspectorAgent._mnemonic_of(_FakeControl(name="文件(&F)")) == "F"
+
+
+def test_mnemonic_of_missing_returns_empty():
+    # 中文菜单无拉丁助记符属正常情况 → 空串（上层置 mnemonics=None）
+    assert InspectorAgent._mnemonic_of(_FakeControl(name="文件")) == ""
+
+
+def test_clean_menu_name_strips_ampersand():
+    assert InspectorAgent.clean_menu_name("&文件") == "文件"
+    assert InspectorAgent.clean_menu_name("文件(&F)") == "文件"
+

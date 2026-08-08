@@ -99,15 +99,25 @@ class DegradationStrategy:
 
     def _scan_fallback(self, target_intent: str, current_state: Observation,
                        reason: str) -> OperationPath:
-        """实时扫描兜底；scanner 未注入/未命中返回空路径（调用方交 LLM/视觉）"""
-        if self.scanner is None:
-            logger.warning("实时扫描器未注入，返回空路径（reason=%s）", reason)
-            return OperationPath(steps=[], method="")
-        path = self.scanner(target_intent, current_state)
-        if path is not None and path.steps:
-            path.method = path.method or "realtime_scan"
-            return path
-        logger.info("实时扫描未命中（intent=%s, reason=%s）", target_intent, reason)
+        """实时扫描兜底；未命中再接语义键鼠兜底链（阶段 C 最小版）。
+
+        降级链：实时扫描（UIA 元素模糊匹配）→ planner.plan_semantic_fallback
+        （快捷键 → Alt 助记符链 → 常识快捷键，均不依赖 UIA 元素可达性）→ 空路径。
+        """
+        if self.scanner is not None:
+            path = self.scanner(target_intent, current_state)
+            if path is not None and path.steps:
+                path.method = path.method or "realtime_scan"
+                return path
+            logger.info("实时扫描未命中（intent=%s, reason=%s），尝试语义键鼠兜底链",
+                        target_intent, reason)
+        else:
+            logger.warning("实时扫描器未注入（reason=%s），直接尝试语义键鼠兜底链", reason)
+
+        semantic = self.planner.plan_semantic_fallback(target_intent)
+        if semantic.steps:
+            logger.info("语义键鼠兜底命中（intent=%s → %s）", target_intent, semantic.method)
+            return semantic
         return OperationPath(steps=[], method="")
 
 

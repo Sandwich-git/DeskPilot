@@ -147,6 +147,13 @@ class ManagerAgent:
         # ⑤ 任务级终验（VerifierAgent；错误弹窗信号可推翻成功，其余仅记录）
         final_check = await self._final_verification(task, before_obs, hwnd, step_result)
 
+        # ⑥ 经验沉淀回写（T2：仅任务成功时批量落盘，docs/12 §4；失败仅告警不阻塞）
+        if step_result.success and profile is not None:
+            try:
+                await self.operator.learner.flush(profile, self.profile_store)
+            except Exception as e:
+                logger.warning("经验沉淀回写异常（不影响任务结果）: %s", e)
+
         return TaskResult(
             success=step_result.success,
             total_steps=len(step_result.history),

@@ -100,10 +100,11 @@ class DeskPilotSkill:
 
     # ── 探查能力 ─────────────────────────────────────────────────────
 
-    async def inspect_app(self, app_name: str):
+    async def inspect_app(self, app_name: str, deep: bool = False):
         """探查陌生软件生成并保存 SoftwareProfile（同 CLI inspect 链路）。
 
         定位策略：进程名候选 → 标题模式；未找到抛 WindowNotFound。
+        deep：v1.3 受控多页探查（需配置 deep_inspect_enabled，默认关）。
         """
         from deskpilot.agents.inspector import InspectorAgent
         from deskpilot.core.window_manager import WindowManager
@@ -123,8 +124,25 @@ class DeskPilotSkill:
             raise WindowNotFound(f"未找到 {name} 的窗口，请先打开该软件")
 
         inspector = InspectorAgent(window_manager=wm)
-        profile = await inspector.inspect(hwnd, app_name_hint=name)
-        await SoftwareProfileStore().save(profile)
+        store = SoftwareProfileStore()
+        # 重探合并（探测修复批次）：保留旧 Profile 的经验/标注/标定资产
+        from deskpilot.profile.merger import merge_profiles
+
+        existing = await store.get_by_app_name(name)
+        profile = await inspector.inspect(hwnd, app_name_hint=name, deep=deep)
+        # v1.3 防降级守卫（PTrade 事故整改）：新扫描元素量断崖式下降（>70%）
+        # 时判为窗口未渲染/命中残留小窗口 → 拒绝覆盖，保留既有标定资产
+        if (existing is not None
+                and len(existing.interactive_elements) >= 15
+                and len(profile.interactive_elements)
+                < len(existing.interactive_elements) * 0.3):
+            logger.warning("探查结果疑似降级（新 %d 元素 ≪ 旧 %d 元素），"
+                           "拒绝覆盖既有 Profile（窗口可能未渲染/命中残留窗口）",
+                           len(profile.interactive_elements),
+                           len(existing.interactive_elements))
+            return existing
+        profile = merge_profiles(existing, profile)
+        await store.save(profile)
         return profile
 
     # ── 能力清单（AgentTeams 自动发现）──────────────────────────────

@@ -9,6 +9,12 @@
 鲁棒性设计：
 - C09 可见性检查：元素 bbox 不在客户区可视范围 → ScrollIntoView → 复查 → 仍不可见则报 ElementNotVisible
 - C10 stale 重定位：COM 句柄失效恰好重新定位一次（executor_relocate_max=1）
+
+v1.5 扩展（docs/17）：
+- EffectSignalChain：多信号融合效果判定框架
+- dHash 感知哈希快筛：无变化场景 ~2ms 短路
+- _VerifyCache：verify 截图帧缓存
+- 基线指纹匹配：已知稳定状态短路
 """
 from __future__ import annotations
 
@@ -26,6 +32,37 @@ from deskpilot.exceptions import (
 from deskpilot.models import Action, ActionResult, ActionType
 
 logger = logging.getLogger(__name__)
+
+
+# ── v1.5 多信号融合效果判定框架（docs/17 §3.3）──────────────────────
+
+
+class EffectSignalChain:
+    """效果判定信号链：按优先级依次尝试信号源，首个可判定信号即为结果。
+
+    通用性：全应用（信号源按 render_tier 选择性注册）。
+    降级路径：UIA 树差异 → dHash → 签名比较 → 返回 True（不阻断）。
+    """
+
+    def __init__(self):
+        self._signals: list[tuple[str, int, Any]] = []  # [(name, priority, callable)]
+
+    def register(self, name: str, checker: Any, priority: int = 100) -> None:
+        """注册信号源：name + 判定函数 + 优先级（小=先尝试）"""
+        self._signals.append((name, priority, checker))
+        self._signals.sort(key=lambda x: x[1])
+
+    def evaluate(self, hwnd: int, effect: dict, pre_state: dict,
+                 post_png: Optional[bytes] = None) -> Optional[bool]:
+        """依次调用信号源；返回 True/False 或 None（无法判定，继续下一个）"""
+        for name, _prio, checker in self._signals:
+            try:
+                result = checker(hwnd, effect, pre_state, post_png)
+                if result is not None:
+                    return result
+            except Exception as e:
+                logger.debug("信号源 %s 异常: %s", name, e)
+        return None  # 全部无法判定
 
 # 快捷键名称 → pyautogui 键名
 _KEY_MAP = {
@@ -96,8 +133,12 @@ class ActionExecutor:
             return self._type_text(action, hwnd)
         if t == ActionType.CLICK_MENU:
             return self._click_menu(action, hwnd)
+        if t == ActionType.CLIPBOARD_WRITE:
+            return self._clipboard_write(action, hwnd)
         if t == ActionType.CLICK_XY:
             return self._click_xy(action, hwnd)
+        if t == ActionType.DRAG:
+            return self._drag(action, hwnd)
         if t in (ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.RIGHT_CLICK,
                  ActionType.TOGGLE, ActionType.EXPAND, ActionType.SELECT):
             return self._click_element(action, hwnd)
@@ -130,7 +171,19 @@ class ActionExecutor:
     # ── 快捷键 ───────────────────────────────────────────────────────
 
     def _press_shortcut(self, action: Action) -> str:
+        # 助记符链（P0-4）：params.keys_seq 为按键序列，如 ["Alt+F", "O"]，逐段执行
+        keys_seq = action.params.get("keys_seq")
+        if keys_seq:
+            for i, seg in enumerate(keys_seq):
+                self._press_single_shortcut(str(seg))
+                if i < len(keys_seq) - 1:
+                    time.sleep(0.2)  # 菜单展开稳定等待（C01 同源时序）
+            return "shortcut_seq"
         shortcut = action.shortcut or action.params.get("keys", "")
+        self._press_single_shortcut(shortcut)
+        return "shortcut"
+
+    def _press_single_shortcut(self, shortcut: str) -> None:
         keys = self._parse_shortcut(shortcut)
         if not keys:
             raise ExecutionError(f"快捷键解析失败: {shortcut}")
@@ -140,7 +193,6 @@ class ActionExecutor:
             pyautogui.press(keys[0])
         else:
             pyautogui.hotkey(*keys)
-        return "shortcut"
 
     @staticmethod
     def _parse_shortcut(shortcut: str) -> list[str]:
@@ -281,17 +333,444 @@ class ActionExecutor:
             scope = item
         return "menu_path"
 
+    # ── 剪贴板通道（P0-3：免元素定位的内容写入）───────────────────
+
+    def _clipboard_write(self, action: Action, hwnd: int) -> str:
+        """写剪贴板 + 可选粘贴（Ctrl+V），带备份/恢复（全局资源副作用护栏）。
+
+        params：text（必填）、paste（默认 True）、restore（默认取 settings.clipboard_restore）
+        """
+        from deskpilot.config import get_settings
+
+        text = str(action.params.get("text", ""))
+        if not text:
+            raise ExecutionError("CLIPBOARD_WRITE 缺少 text 参数")
+        paste = bool(action.params.get("paste", True))
+        restore = bool(action.params.get("restore", get_settings().clipboard_restore))
+
+        backup = self._get_clipboard_text() if restore else None
+        try:
+            self._set_clipboard_text(text)
+        except Exception as e:
+            raise ExecutionError(f"剪贴板写入失败: {e}") from e
+
+        method = "clipboard_set"
+        if paste:
+            # 聚焦目标窗口后粘贴（失败不阻断：前台粘贴仍有价值）
+            try:
+                import uiautomation as auto
+
+                root_ctrl = auto.ControlFromHandle(hwnd) if hwnd else None
+                if root_ctrl is not None:
+                    root_ctrl.SetFocus()
+                    time.sleep(0.2)
+            except Exception:
+                pass
+            import pyautogui
+
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(0.2)  # 粘贴落地等待，避免提前恢复剪贴板
+            method = "clipboard_paste"
+
+        if restore:
+            try:
+                self._set_clipboard_text(backup if backup is not None else "")
+            except Exception as e:
+                logger.warning("剪贴板恢复失败（不影响主操作）: %s", e)
+        return method
+
+    @staticmethod
+    def _get_clipboard_text() -> Optional[str]:
+        """读取剪贴板文本（不可用/非文本返回 None）；独立方法便于单测 mock"""
+        try:  # pragma: no cover - 依赖真实系统
+            import win32clipboard
+
+            win32clipboard.OpenClipboard()
+            try:
+                return win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
+            except Exception:
+                return None
+            finally:
+                win32clipboard.CloseClipboard()
+        except Exception:
+            return None
+
+    @staticmethod
+    def _set_clipboard_text(text: str) -> None:
+        """写入剪贴板文本；失败抛异常由调用方包装；独立方法便于单测 mock"""
+        try:  # pragma: no cover - 依赖真实系统
+            import win32clipboard
+
+            win32clipboard.OpenClipboard()
+            try:
+                win32clipboard.EmptyClipboard()
+                win32clipboard.SetClipboardData(win32clipboard.CF_UNICODETEXT, text)
+            finally:
+                win32clipboard.CloseClipboard()
+        except Exception as e:
+            raise ExecutionError(f"剪贴板不可用: {e}") from e
+
     # ── 坐标点击（vision 兜底）─────────────────────────────────────
 
     def _click_xy(self, action: Action, hwnd: int) -> str:
         x, y = action.params.get("xy", (None, None))
         if x is None or y is None:
             raise ExecutionError("CLICK_XY 缺少 xy 参数")
+        cx, cy = int(x), int(y)
+        settings = get_settings()
+        method = "click_xy"
+
+        # v1.5.1 X/Y 轴分离 offset_from：优先用参照锚点偏移重算坐标
+        offset_from = action.params.get("offset_from")
+        offset_refs = action.params.get("offset_from_refs")
+        if offset_from and offset_refs and settings.relocator_enabled:
+            recomputed = self._resolve_offset_from_at_runtime(
+                hwnd, offset_from, offset_refs)
+            if recomputed is not None:
+                cx, cy = recomputed
+                method = "click_xy_offset_from"
+
+        # v1.3 锚点前置校验（P-07）：签名失配时 relocate 修正坐标，
+        # 替代"点空后宿主手工像素取证"；校验失败静默沿用原坐标
+        # 注意：如果已通过 offset_from 重算坐标，跳过目标锚点 relocate
+        if method == "click_xy":
+            signature = action.params.get("anchor_signature")
+            anchor_bbox = action.params.get("anchor_bbox")
+            if signature and anchor_bbox and settings.relocator_enabled:
+                shifted = self._relocate_anchor_xy(hwnd, cx, cy,
+                                                   tuple(anchor_bbox), list(signature))
+                if shifted is not None:
+                    cx, cy = shifted
+                    method = "click_xy_relocated"
+        # v1.3 效果验证与重试（P-08）：仅当声明 expected_effect 且开关开启
+        effect = action.expected_effect
+        verify = bool(effect and settings.executor_click_verify)
+        retries = settings.executor_click_retry_max if verify else 0
+        for attempt in range(retries + 1):
+            pre_state = self._effect_pre_state(hwnd, effect) if verify else None
+            sx, sy = self._client_to_screen(hwnd, cx, cy)
+            import pyautogui
+
+            pyautogui.click(sx, sy)
+            if not verify:
+                return method
+            time.sleep(0.25)  # 效果稳定窗口（短）
+            if self._effect_check(hwnd, effect, pre_state):
+                return method if attempt == 0 else f"{method}_retry{attempt}"
+            # v1.4（O5）：best_effort 模式——信号歧义时放行只记录，不重试
+            # （消灭启动页类"前后视觉全同"误报的 3 倍开销）
+            if effect.get("mode") == "best_effort":
+                logger.info("效果验证 best_effort：歧义放行（target=%s）",
+                            action.target)
+                return f"{method}_best_effort"
+            logger.warning("CLICK_XY 效果验证未通过（attempt=%d/%d, target=%s）",
+                           attempt + 1, retries + 1, action.target)
+        raise ExecutionError(
+            f"CLICK_XY 效果验证 {retries + 1} 次均未通过: {action.target}")
+
+    def _relocate_anchor_xy(self, hwnd: int, cx: int, cy: int,
+                            bbox: tuple, signature: list
+                            ) -> Optional[tuple[int, int]]:
+        """锚点漂移重定位：返回修正后点击中心；无漂移/失败返回 None"""
+        try:
+            from deskpilot.perception.relocator import relocate_anchor
+            from deskpilot.perception.screenshot import ScreenCapture
+
+            png = ScreenCapture().capture_client(hwnd)
+            new_bbox = relocate_anchor(png, bbox, signature)
+            if new_bbox is None:
+                return None
+            nx, ny, nw, nh = new_bbox
+            logger.info("锚点漂移修正: (%d,%d)→(%d,%d)", cx, cy,
+                        nx + nw // 2, ny + nh // 2)
+            return (nx + nw // 2, ny + nh // 2)
+        except Exception as e:
+            logger.debug("锚点前置校验异常（沿用原坐标）: %s", e)
+            return None
+
+    def _resolve_offset_from_at_runtime(self, hwnd: int,
+                                         offset_from: dict,
+                                         offset_refs: dict
+                                         ) -> Optional[tuple[int, int]]:
+        """v1.5.1 X/Y 轴分离 offset_from 运行时解析。
+
+        对每个轴的参照锚点执行 relocate，然后用偏移量计算目标坐标。
+        新格式: offset_from = {"x": {"ref": "A", "dx": 100}, "y": {"ref": "B", "dy": 200}}
+                offset_refs = {"x": {"bbox": [...], "signature": [...]}, "y": {...}}
+        旧格式: offset_from = {"ref": "A", "dx": 100, "dy": 200}
+                offset_refs = {"bbox": [...], "signature": [...]}
+        """
+        try:
+            from deskpilot.perception.relocator import relocate_anchor
+            from deskpilot.perception.screenshot import ScreenCapture
+
+            png = ScreenCapture().capture_client(hwnd)
+
+            # 新格式：X/Y 轴分离
+            if "x" in offset_from and "y" in offset_from:
+                x_spec = offset_from["x"]
+                y_spec = offset_from["y"]
+                dx = x_spec.get("dx", 0)
+                dy = y_spec.get("dy", 0)
+
+                # X 轴：relocate 参照锚点 → 取 X 中心 + dx
+                x_ref = offset_refs.get("x", {})
+                x_bbox = tuple(x_ref.get("bbox", []))
+                x_sig = x_ref.get("signature")
+                if not x_bbox or len(x_bbox) != 4:
+                    return None
+                x_new = relocate_anchor(png, x_bbox, x_sig) if x_sig else None
+                if x_new is None:
+                    return None
+                cx = x_new[0] + x_new[2] // 2 + dx
+
+                # Y 轴：relocate 参照锚点 → 取 Y 中心 + dy
+                y_ref = offset_refs.get("y", {})
+                y_bbox = tuple(y_ref.get("bbox", []))
+                y_sig = y_ref.get("signature")
+                if not y_bbox or len(y_bbox) != 4:
+                    return None
+                y_new = relocate_anchor(png, y_bbox, y_sig) if y_sig else None
+                if y_new is None:
+                    return None
+                cy = y_new[1] + y_new[3] // 2 + dy
+
+                logger.info("offset_from(X/Y分离) 重算: (%d, %d) [dx=%d, dy=%d]",
+                            cx, cy, dx, dy)
+                return (cx, cy)
+
+            # 旧格式：统一参照锚点
+            ref_bbox = tuple(offset_refs.get("bbox", []))
+            ref_sig = offset_refs.get("signature")
+            if not ref_bbox or len(ref_bbox) != 4:
+                return None
+            dx = offset_from.get("dx", 0)
+            dy = offset_from.get("dy", 0)
+            ref_new = relocate_anchor(png, ref_bbox, ref_sig) if ref_sig else None
+            if ref_new is None:
+                return None
+            cx = ref_new[0] + ref_new[2] // 2 + dx
+            cy = ref_new[1] + ref_new[3] // 2 + dy
+            logger.info("offset_from(统一) 重算: (%d, %d) [dx=%d, dy=%d]",
+                        cx, cy, dx, dy)
+            return (cx, cy)
+        except Exception as e:
+            logger.debug("offset_from 运行时解析异常（沿用原坐标）: %s", e)
+            return None
+
+    # ── v1.3 动作效果验证（P-08，区域裁剪轻量口径）────────────────
+
+    def _effect_pre_state(self, hwnd: int, effect: Optional[dict]):
+        """点击前效果基线（v1.5 扩展）：
+        - region_changed：区域签名 + dHash
+        - tab_count_changed：TabItem 计数（UIA 快查）
+        - list_rows_changed：区域文字行数（行投影）+ dHash
+        - content_present：dHash
+        异常静默返回 None（后续判定时不阻断）。
+        """
+        if not effect:
+            return None
+        etype = effect.get("type")
+        settings = get_settings()
+        result: dict[str, Any] = {}
+
+        if etype == "region_changed":
+            bbox = effect.get("bbox")
+            if not bbox:
+                return None
+            try:
+                from deskpilot.perception.pixel_locator import compute_dhash, compute_signature
+                from deskpilot.perception.screenshot import ScreenCapture
+
+                png = ScreenCapture().capture_client(hwnd)
+                result["signature"] = compute_signature(png, tuple(bbox))
+                if settings.dhash_enabled:
+                    result["dhash"] = compute_dhash(png)
+                return result
+            except Exception:
+                return None
+        if etype == "tab_count_changed":
+            result["tab_count"] = self._count_tabs(hwnd)
+            return result
+        if etype == "list_rows_changed":
+            bbox = effect.get("bbox")
+            if not bbox:
+                return None
+            try:
+                from deskpilot.perception.pixel_locator import compute_dhash
+                from deskpilot.perception.screenshot import ScreenCapture
+
+                png = ScreenCapture().capture_client(hwnd)
+                result["row_count"] = self._count_text_rows(png, tuple(bbox))
+                if settings.dhash_enabled:
+                    result["dhash"] = compute_dhash(png)
+                return result
+            except Exception:
+                return None
+        if etype == "content_present":
+            if settings.dhash_enabled:
+                try:
+                    from deskpilot.perception.pixel_locator import compute_dhash
+                    from deskpilot.perception.screenshot import ScreenCapture
+
+                    png = ScreenCapture().capture_client(hwnd)
+                    result["dhash"] = compute_dhash(png)
+                except Exception:
+                    pass
+            return result
+        return result if result else None
+
+    @staticmethod
+    def _count_tabs(hwnd: int) -> Optional[int]:
+        """UIA 快查 TabItem 数量（tab_count_changed 判据；异常返回 None）"""
+        try:  # pragma: no cover - 依赖真实系统
+            import uiautomation as auto
+
+            root = auto.ControlFromHandle(hwnd)
+            tab = root.Control(ControlType=auto.ControlType.TabControl,
+                               searchDepth=6)
+            if not tab.Exists(0.5, 0.1):
+                return 0
+            return sum(1 for c in tab.GetChildren()
+                       if c.ControlTypeName == "TabItemControl")
+        except Exception:
+            return None
+
+    @staticmethod
+    def _count_text_rows(png: bytes, bbox: tuple) -> Optional[int]:
+        """区域文字行数（list_rows_changed 判据；异常返回 None）"""
+        try:
+            from deskpilot.perception.pixel_locator import (
+                find_bright_bands,
+                load_image,
+            )
+
+            img = load_image(png)
+            x, y, w, h = bbox
+            bands = find_bright_bands(img, roi=(x, y, w, h), lum_min=110,
+                                      row_thresh=8, min_band_rows=2)
+            return len(bands)
+        except Exception:
+            return None
+
+    def _effect_check(self, hwnd: int, effect: dict, pre_state) -> bool:
+        """点击后效果判定（v1.5 多信号融合）：无法采集信号时不阻断（返回 True）
+
+        信号链优先级：
+        1. tab_count_changed → UIA 快查（~50ms）
+        2. dHash 快筛（~30ms，无变化时短路）
+        3. 签名比较（~20ms）
+        4. 行数比较（~30ms）
+        5. content_present 检查（~20ms）
+        """
+        etype = effect.get("type", "")
+        settings = get_settings()
+
+        # 1. UIA-only 判据先行（免截图开销）
+        if etype == "tab_count_changed":
+            post = self._count_tabs(hwnd)
+            # 向后兼容：pre_state 可能是纯值（v1.3）或 dict（v1.5）
+            pre_count = pre_state.get("tab_count") if isinstance(pre_state, dict) else pre_state
+            if pre_count is None or post is None:
+                return True
+            return post != pre_count
+
+        # 2. 截图
+        try:
+            from deskpilot.perception import pixel_locator
+            from deskpilot.perception.screenshot import ScreenCapture
+
+            png = ScreenCapture().capture_client(hwnd)
+        except Exception as e:
+            logger.debug("效果验证截图失败（不阻断）: %s", e)
+            return True
+
+        # 3. dHash 快筛（v1.5 docs/17 §3.1）
+        if settings.dhash_enabled and isinstance(pre_state, dict) and pre_state.get("dhash") is not None:
+            from deskpilot.perception.pixel_locator import (
+                DHASH_CHANGED,
+                DHASH_NO_CHANGE,
+                compute_dhash,
+                dhash_distance,
+            )
+            post_dhash = compute_dhash(png)
+            dist = dhash_distance(pre_state["dhash"], post_dhash)
+            if dist <= DHASH_NO_CHANGE:
+                return False  # 无变化 → 验证不通过
+            if dist >= DHASH_CHANGED:
+                return True   # 明显变化 → 验证通过
+            # 中间地带 → 继续详细签名比较
+
+        # 4. 区域签名比较
+        if etype == "region_changed":
+            bbox = effect.get("bbox")
+            if not bbox:
+                return True
+            # 向后兼容：pre_state 可能是纯值（v1.3）或 dict（v1.5）
+            pre_sig = pre_state.get("signature") if isinstance(pre_state, dict) else pre_state
+            post = pixel_locator.compute_signature(png, tuple(bbox))
+            if pre_sig is None or post is None:
+                return True
+            sim = pixel_locator.signature_similarity(pre_sig, post)
+            return sim < 0.97
+
+        # 5. 内容存在性检查
+        if etype == "content_present":
+            bbox = effect.get("bbox")
+            if not bbox:
+                return True
+            return pixel_locator.region_has_content(png, tuple(bbox))
+
+        # 6. 行数比较
+        if etype == "list_rows_changed":
+            bbox = effect.get("bbox")
+            if not bbox:
+                return True
+            # 向后兼容：pre_state 可能是纯值（v1.3）或 dict（v1.5）
+            pre_rows = pre_state.get("row_count") if isinstance(pre_state, dict) else pre_state
+            post = self._count_text_rows(png, tuple(bbox))
+            if pre_rows is None or post is None:
+                return True
+            return post != pre_rows
+
+        return True  # 未知类型不阻断
+
+    def _match_baseline(self, profile: Any, post_dhash: int) -> Optional[str]:
+        """基线指纹匹配：当前帧 dHash vs 已知基线；命中返回状态名，未命中返回 None。
+
+        v1.5 docs/17 §5.1：已知稳定状态预存指纹，运行时命中即短路。
+        """
+        if not profile or not hasattr(profile, "state_fingerprints"):
+            return None
+        from deskpilot.perception.pixel_locator import DHASH_NO_CHANGE, dhash_distance
+        for name, fp in profile.state_fingerprints.items():
+            if "dhash" in fp and dhash_distance(post_dhash, fp["dhash"]) <= DHASH_NO_CHANGE:
+                return name
+        return None
+
+    # ── 坐标拖拽（自由绘制/滑块等场景）───────────────────────────
+
+    def _drag(self, action: Action, hwnd: int) -> str:
+        """从 params.xy 拖拽到 params.to（窗口客户区坐标 → 屏幕坐标）。
+
+        duration 控制拖拽时长（秒），过快的拖拽在自绘画布上可能丢点。
+        """
+        x, y = action.params.get("xy", (None, None))
+        tx, ty = action.params.get("to", (None, None))
+        if x is None or y is None or tx is None or ty is None:
+            raise ExecutionError("DRAG 缺少 xy/to 参数")
+        duration = float(action.params.get("duration", 0.3))
         sx, sy = self._client_to_screen(hwnd, int(x), int(y))
+        ex, ey = self._client_to_screen(hwnd, int(tx), int(ty))
         import pyautogui
 
-        pyautogui.click(sx, sy)
-        return "click_xy"
+        pyautogui.moveTo(sx, sy)
+        pyautogui.mouseDown()
+        try:
+            pyautogui.moveTo(ex, ey, duration=max(duration, 0.05))
+        finally:
+            pyautogui.mouseUp()
+        return "drag_xy"
 
     # ── 元素点击（含 C09/C10）──────────────────────────────────────
 

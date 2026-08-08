@@ -81,7 +81,8 @@ async def test_direct_tier_uses_planner():
 
 
 async def test_supplement_tier_falls_back_to_scanner():
-    # 构造 0.5-0.8 档：Profile 无「打印」入口，全局 completeness=1.0 → 0.5
+    # 构造 0.5-0.8 档：Profile 无「页面设置」入口，全局 completeness=1.0 → 0.5
+    # （意图刻意选常识库也不覆盖的项，验证 scanner 仍先于语义链生效）
     hits = []
 
     def scanner(intent, state):
@@ -90,8 +91,8 @@ async def test_supplement_tier_falls_back_to_scanner():
 
     s = _strategy(_profile(completeness=1.0), scanner=scanner)
     # 覆盖度 0.5 属 supplement 档：planner 空路径 → scanner 兜底
-    path = await s.handle_incomplete_profile("打印", Observation())
-    assert hits == ["打印"]
+    path = await s.handle_incomplete_profile("页面设置", Observation())
+    assert hits == ["页面设置"]
     assert path.method == "realtime_scan"
 
 
@@ -134,3 +135,47 @@ async def test_build_realtime_scanner_matches_observation_elements():
 def test_build_realtime_scanner_no_match():
     scanner = build_realtime_scanner()
     assert scanner("不存在", Observation(elements=[{"name": "其他"}])) is None
+
+
+# ── 阶段 C：实时扫描未命中 → 语义键鼠兜底链 ────────────────────────
+
+async def test_scan_miss_falls_back_to_semantic_chain():
+    """实时扫描未命中时，接常识快捷键兜底（notepad → editor 族）"""
+
+    def scanner(intent, state):
+        return None  # 实时扫描未命中
+
+    s = _strategy(_profile(completeness=0.0), scanner=scanner)
+    path = await s.handle_incomplete_profile("撤销", Observation())
+    assert path.method == "common_shortcut"
+    assert path.shortcut == "Ctrl+Z"
+
+
+async def test_scan_miss_semantic_prefers_profile_shortcut():
+    """兜底链内 Profile 实测快捷键优先于常识库"""
+
+    def scanner(intent, state):
+        return None
+
+    s = _strategy(_profile(completeness=0.0), scanner=scanner)
+    path = await s.handle_incomplete_profile("保存", Observation())
+    assert path.method == "shortcut"
+    assert path.shortcut == "Ctrl+S"
+
+
+async def test_no_scanner_semantic_chain_still_works():
+    """scanner 未注入时直接尝试语义链（不再无条件空路径）"""
+    s = _strategy(_profile(completeness=0.0), scanner=None)
+    path = await s.handle_incomplete_profile("保存", Observation())
+    assert path.method == "shortcut"
+    assert path.shortcut == "Ctrl+S"
+
+
+async def test_no_scanner_unknown_app_still_empty():
+    """空 Profile + 未知族 + 无 scanner → 仍为空路径（不过度承诺）"""
+    empty = SoftwareProfile(app_name="Unknown", process_name="weird.exe",
+                            completeness=0.0)
+    path = await DegradationStrategy(ProfileConsumer(empty)) \
+        .handle_incomplete_profile("完全无关xyz", Observation())
+    assert path.steps == []
+    assert path.method == ""

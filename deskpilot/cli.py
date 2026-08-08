@@ -198,7 +198,12 @@ def inspect_cmd(
     store = SoftwareProfileStore()
 
     async def _run():
+        # 重探合并（探测修复批次）：保留旧 Profile 的经验/标注/标定资产
+        from deskpilot.profile.merger import merge_profiles
+
+        existing = await store.get_by_app_name(name)
         profile = await inspector.inspect(hwnd, app_name_hint=name)
+        profile = merge_profiles(existing, profile)
         await store.save(profile)
         if output:
             await store.export(profile, output)
@@ -218,6 +223,8 @@ def inspect_cmd(
     table.add_row("completeness", f"{profile.completeness:.3f}")
     table.add_row("coverage", profile.coverage)
     table.add_row("uia_coverage", profile.uia_coverage)
+    if profile.inspection_hint:
+        table.add_row("探查指引", profile.inspection_hint)
     table.add_row("存储位置", str(store._path_for(profile.app_name)))
     console.print(table)
     console.print("[green][OK] 探查完成，Profile 已保存[/green]")
@@ -256,6 +263,30 @@ def list_profiles() -> None:
             p.inspected_at.strftime("%Y-%m-%d %H:%M"),
         )
     console.print(table)
+    raise typer.Exit(code=0)
+
+
+@app.command()
+def publish(
+    app_name: str = typer.Argument(..., help="要发布的软件名（需已探查）"),
+) -> None:
+    """发布本地 Profile 到社区注册表（docs/15；当前为本地目录模拟实现）"""
+    import asyncio
+
+    from deskpilot.profile.registry import LocalDirRegistry
+    from deskpilot.profile.store import SoftwareProfileStore
+
+    async def _run():
+        store = SoftwareProfileStore()
+        profile = await store.get_by_app_name(app_name)
+        if profile is None:
+            console.print(f"[red][FAIL] 无 {app_name} 的 Profile（先 deskpilot inspect）[/red]")
+            raise typer.Exit(code=1)
+        entry = await LocalDirRegistry().publish(profile)
+        console.print(f"[green][OK] 已发布 {entry.app_name} rev={entry.profile_revision}"
+                      f"（sha256={entry.sha256[:12]}... completeness={entry.completeness:.2f}）[/green]")
+
+    asyncio.run(_run())
     raise typer.Exit(code=0)
 
 
@@ -317,7 +348,10 @@ def mcp_serve(
     except ImportError as e:
         console.print(f"[red][FAIL] {e}[/red]")
         raise typer.Exit(code=1)
-    console.print(f"[cyan]MCP Server 启动中 (transport={transport})...[/cyan]")
+    # 注意：stdio 传输下 stdout 是 MCP 协议通道，banner 必须走 stderr，
+    # 否则（尤其 Windows GBK 编码的中文）会破坏协议流导致客户端解码失败
+    Console(stderr=True).print(
+        f"[cyan]MCP Server 启动中 (transport={transport})...[/cyan]")
     asyncio.run(server.run(transport=transport))
 
 

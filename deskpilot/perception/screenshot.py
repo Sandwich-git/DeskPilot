@@ -66,6 +66,29 @@ class ScreenCapture:
             img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
             return self._to_png(img)
 
+    def capture_region(self, hwnd: int, bbox: tuple[int, int, int, int]) -> bytes:
+        """截取客户区内指定区域（PNG bytes，docs/17 §4.3）。
+
+        bbox 为客户区坐标 (x, y, w, h)，越界自动收敛。
+        内部仍 PrintWindow 全图 → 内存裁剪（省分析开销，不省截图本身）。
+        """
+        from PIL import Image
+
+        full_png = self.capture_client(hwnd)
+        # 解码 → 裁剪 → 重编码
+        full_img = Image.open(io.BytesIO(full_png))
+        fw, fh = full_img.size
+        rx, ry, rw, rh = bbox
+        # 越界收敛
+        rx = max(0, min(rx, fw))
+        ry = max(0, min(ry, fh))
+        rw = min(rw, fw - rx)
+        rh = min(rh, fh - ry)
+        if rw <= 0 or rh <= 0:
+            return full_png  # 无效 bbox 回退全图
+        cropped = full_img.crop((rx, ry, rx + rw, ry + rh))
+        return self._to_png(cropped)
+
     # ── 内部实现 ─────────────────────────────────────────────────────
 
     def _client_rect_screen(self, hwnd: int) -> tuple[int, int, int, int]:

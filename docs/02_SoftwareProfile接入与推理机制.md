@@ -3,7 +3,8 @@
 > **模块定位**：将 SoftwareProfile 的结构化信息转化为 Agent 可理解的操作空间，实现操作路径推理、操作方式推理、预期结果验证。  
 > **上游**：感知层（→[01_感知层设计](./01_感知层设计.md)）、InspectorAgent（→[03_Agent编排与协作](./03_Agent编排与协作.md)）  
 > **下游**：Agent 编排层（→[03_Agent编排与协作](./03_Agent编排与协作.md)）、安全与审计（→[04_安全与审计](./04_安全与审计.md)）  
-> **版本**：v1.0 | 2026-08-03
+> **关联演进**：schema v1.2 与探测修复批次（→[16_探测修复批次与v1.2演进](./16_探测修复批次与v1.2演进.md)）、分片存储与语义检索（→[14_SoftwareProfile_v2分片存储与语义检索设计](./14_SoftwareProfile_v2分片存储与语义检索设计.md)）、网络共享 L3 层（→[15_SoftwareProfile网络共享设计](./15_SoftwareProfile网络共享设计.md)）  
+> **版本**：v1.1 | 2026-08-06（正文 §9 存储口径以代码为准：L3 已实现模拟注册表；schema 演进见 docs/16）
 
 ---
 
@@ -318,10 +319,12 @@ class PathPlanner:
     操作路径推理器 - 利用 menu_structure 和 known_shortcuts 推理最优路径
     
     推理策略:
-    1. 优先使用快捷键（最快，1 步）
-    2. 其次使用菜单路径（可靠，多步）
-    3. 最后使用直接点击（依赖元素可见性）
-    4. 信息不完整时降级到视觉方案
+    1. 优先使用快捷键（最快，1 步；含经验沉淀的 learned 条目）
+    2. 已验证 vision 锚点（自绘软件标定坐标，CLICK_XY，见 §B.5）
+    3. 其次使用菜单路径（可靠，多步）/ Alt 助记符链
+    4. 最后使用直接点击（依赖元素可见性）
+    5. 信息不完整时降级到视觉方案
+    同分候选按经验置信度（success_count 平滑值）二级排序
     """
     
     def __init__(self, profile_consumer: ProfileConsumer):
@@ -476,7 +479,7 @@ class DegradationStrategy:
     降级层级:
     1. Profile 完整 → 直接使用
     2. Profile 部分缺失 → 补充实时 UIA 扫描
-    3. Profile 严重缺失 → 降级到纯视觉方案
+    3. Profile 严重缺失 → 降级到纯视觉方案（注：G12 后纯视觉之前已插入语义键鼠兜底链，见 §B.4）
     """
     
     def __init__(self, profile_consumer: ProfileConsumer):
@@ -1010,7 +1013,7 @@ graph TB
 
 | # | 阻塞点 | 风险等级 | 解决方案 | 降级方案 |
 |---|--------|---------|---------|----------|
-| B1 | **Profile 信息不完整**：菜单未展开、快捷键缺失 | 高 | ① DegradationStrategy 分层降级 ② 实时 UIA 补充扫描 | 降级到纯视觉方案 |
+| B1 | **Profile 信息不完整**：菜单未展开、快捷键缺失 | 高 | ① DegradationStrategy 分层降级 ② 实时 UIA 补充扫描 | 语义键鼠兜底链（G12）→ 空路径交规则/宿主/视觉 |
 | B2 | **意图匹配不准确**：用户意图与菜单/快捷键名称不匹配 | 中 | ① 模糊匹配（编辑距离） ② LLM 语义映射 | 降级到视觉搜索 |
 | B3 | **动态 UI 失效**：缓存的 Profile 与实际 UI 不匹配 | 高 | ① 每次使用前快速校验关键元素 ② Profile 版本控制 + TTL | 触发重新探查 |
 | B4 | **操作结果验证不确定**：像素/UIA 信号矛盾 | 中 | ① 多信号加权（像素0.2+UIA0.3+元素0.4+错误0.1） ② 信号矛盾时调用 VLM | 接受不确定性，标记为“待确认” |
@@ -1192,20 +1195,21 @@ graph TB
 |--------|---------|------|
 | SoftwareProfileStore 三层缓存 | `profile/store.py` | ✅ 已完成（L1 内存/L2 磁盘/L3 远程预留；原子写 tmp→rename+.bak；TTL；导入导出） |
 | ProfileConsumer 四策略元素查找 | `profile/consumer.py` | ✅ 已完成（操作空间摘要 + 精确/子串/automation_id/语义候选四策略） |
-| PathPlanner 路径推理 | `profile/planner.py` | ✅ 已完成（快捷键>菜单>直点 优先级；match_score 评分制最具体匹配；plan_shortcut_sync 同步接口供 RuleDecider） |
+| PathPlanner 路径推理 | `profile/planner.py` | ✅ 已完成（快捷键>菜单>助记符链>直点>常识兜底 优先级；match_score 评分制最具体匹配；plan_shortcut_sync 同步接口供 RuleDecider；plan_semantic_fallback 语义兜底链 G12） |
 | ActionMethodResolver | `profile/resolver.py` | ✅ 已完成（ControlType→Pattern 映射 + click_xy 兑底） |
-| DegradationStrategy 三档降级 | `profile/degradation.py` | ✅ 已完成（≥0.8/0.5-0.8/<0.5 三档，单测覆盖边界） |
+| DegradationStrategy 三档降级 | `profile/degradation.py` | ✅ 已完成（≥0.8/0.5-0.8/<0.5 三档，单测覆盖边界；实时扫描未命中接语义键鼠兜底链 G12） |
 | RetryStrategy 备选路径 | `profile/retry.py` | ✅ 已完成（同动作重试→经 planner 切换 快捷键/菜单/直点 备选） |
 | ResultVerifier 四信号 | `profile/verifier.py` | ✅ 已完成（像素/UIA 变化/预期元素/错误对话框，缺失信号归一化 C11，弹窗事件作错误信号） |
 | completeness 全局分（C08） | `agents/inspector.py` | ✅ 探查端写入（实测记事本 0.93/画图 0.96） |
 | schema_version 迁移细则（C07） | — | 部分实现（加载失败视为失效重探；minor 容忍细则待补） |
+| ExperienceLearner 经验沉淀层（docs/12） | `profile/learning.py`（新） | ✅ 已实现（record_success/record_failure/commit_vision_elements/apply/flush；Shortcut 5 扩展字段 + vision_calibrated/vision_stale；schema 1.0→1.1 minor 兼容；operator T1 钩子 + manager T2 回写 + MCP calibrate/commit 两工具；TTL 豁免；test_learning 15 用例，全量 390 绿、契约 156 签名零漂移） |
 
 ### B.2 关键决策点与降级路径
 
 1. **加载决策**：manager.handle_task 先查 store.get_by_app_name → 未命中自动触发 InspectorAgent 探查并入库（异常则降级无 Profile 执行）；A/B 实验 B 臂可注入 NullProfileStore+NullInspector 禁用该链路
-2. **路径优先级**：快捷键（实测最快，bench T2 档 2.0s）→ 菜单路径 → 直接点击 → 空路径交规则/宿主决策
+2. **路径优先级**：快捷键（实测最快，bench T2 档 2.0s）→ 菜单路径 → Alt 助记符链（G12）→ 直接点击 → 常识快捷键（G12，应用族启发式）→ 空路径交规则/宿主决策；经验沉淀层落地后（§B.5）调整为：快捷键（含 learned）→ 已验证 vision 锚点 → 菜单/助记符 → 直点 → 常识推断
 3. **失败切换**：执行/验证失败 → RetryStrategy 先同动作重试，再排除已失败方法重规划（exclude 参数）
-4. **降级三档**：completeness≥0.8 直接用 Profile；0.5-0.8 实时 UIA 补充扫描；<0.5 纯视觉（依赖 L2，当前降级为实时扫描）
+4. **降级三档**：completeness≥0.8 直接用 Profile；0.5-0.8 实时 UIA 补充扫描；<0.5 纯视觉（依赖 L2，当前降级为实时扫描 → 语义键鼠兜底链 G12）
 
 ### B.3 Profile 加载→规划→执行链路（实际实现）
 
@@ -1229,3 +1233,36 @@ flowchart TB
     L -->|失败| N[RetryStrategy：同动作重试→排除已失败方法重规划]
     N --> K
 ```
+
+### B.4 P0 通道化改造（2026-08-05，G12）
+
+UIA 不足时的非视觉兜底通道已落地，均为向后兼容扩展（契约 156 签名零漂移）：
+
+| 改造项 | 实现位置 | 状态与边界 |
+|--------|---------|-----------|
+| 软件族识别 + 常识快捷键库（P0-2） | `profile/app_families.py`（新）；inspector 探查时写入 `SoftwareProfile.app_family` | ✅ 已实现；常识条目为启发式，置信度低于 Profile 实测数据，仅最末档兜底 |
+| Alt 助记符链（P0-4） | `MenuPath.mnemonics`（新可选字段）；inspector `_mnemonic_of` 双路提取（AccessKey → 菜单名 & 标记）；planner 输出 keys_seq 单动作 | ✅ 已实现；中文菜单无助记符时 mnemonics=None 自动跳过；KeyTips OCR 探查未实现 |
+| 剪贴板通道（P0-3） | `ActionType.CLIPBOARD_WRITE`（新枚举）；executor 写前备份/操作后恢复；静态风险 MEDIUM | ✅ 已实现；恢复可配置关闭；恢复失败仅告警 |
+| 语义键鼠兜底链（阶段 C 最小版） | `planner.plan_semantic_fallback` + `degradation._scan_fallback` 串联 | ✅ 已实现；实时扫描未命中 → 快捷键→助记符链→常识兜底 |
+| L0 程序级通道（CLI/文件/协议/CDP） | — | 后续增强，本轮仅预留设计位（未实现） |
+
+开关：`semantic_channels_enabled`（语义通道总开关，关闭后行为回退改造前）/ `clipboard_restore`（剪贴板恢复开关）。
+
+### B.5 经验沉淀层（Experience Learning Layer，2026-08-05 已实现）
+
+完整方案见 →[12_经验沉淀层设计](./12_经验沉淀层设计.md)，本节仅列与本文档相关的 Profile 口径：
+
+**① Shortcut 扩展字段**（schema_version 1.0→1.1，minor 兼容，旧文件加载取默认值）：
+
+| 新字段 | 类型/缺省 | 含义 |
+|--------|----------|------|
+| `source` | str / "inspection" | "inspection" 探查 \| "learned" 执行沉淀 \| "candidate" 宿主代答待验证 \| "manual" 人工导入 |
+| `success_count` / `fail_count` | int / 0 | 复用后验证通过/失败计数 |
+| `last_used_at` | datetime / None | 最近复用时间（审计用） |
+| `risk_level` | str / "LOW" | 沉淀时静态分级（仅审计展示，执行时护栏照常实时判定） |
+
+**② vision 标定元素与元数据**：复用 `UIAElement.source="vision"` + `bounding_rect`（客户区坐标）+ `confidence`；标定窗口尺寸记入现有 `calibration_info`；Profile 新增 `vision_calibrated` / `vision_stale` 两个 bool 守卫标记。执行时坐标经 executor `_client_to_screen` 运行时换算，窗口移动/后台免疫；尺寸不一致走 CoordMapper 等比换算，再失败置 `vision_stale=True` 回退宿主视觉慢路径。
+
+**③ 消费优先级调整**（PathPlanner）：快捷键（含 learned）> 已验证 vision 锚点（confidence≥0.6，CLICK_XY）> 菜单/Alt 助记符链 > 直点 > 常识推断；同分候选按 `(match_score, confidence)` 二级排序。标准 UIA 应用 Profile 无 vision 元素，行为与现状一致。
+
+**④ 失效规则**：learned 快捷键连续 2 次复用失败置 `is_available=False`（保留条目留审计）；candidate 复用失败直接移除；含 learned/candidate 条目的 Profile 豁免 TTL 整体淘汰；学习写盘不刷新 `inspected_at`。

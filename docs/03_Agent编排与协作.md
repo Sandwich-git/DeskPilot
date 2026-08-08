@@ -179,6 +179,10 @@ class ManagerAgent:
         
         return self.aggregate_results(plan)
     
+    # 经验回写职责（经验沉淀层，→[12 §4](./12_经验沉淀层设计.md)）：
+    # 任务级成功（aggregate 前）触发 ExperienceLearner.flush，
+    # 将本次任务累积的 learned/candidate 经验批量写入 Profile（失败仅告警不阻塞）
+    
     async def decompose_task(self, user_request: str) -> TaskDAG:
         """任务分解：自然语言 → 子任务 DAG"""
         ...
@@ -195,6 +199,7 @@ class ManagerAgent:
 ### 3.2 OperatorAgent
 
 > **弹窗处理分支**：execute_task 循环在 execute 前后增加「baseline→execute→detect→handle」弹窗处理（PopupDetector/DialogParser），PopupEvent 注入 StepRecord.popup_events；失败携带弹窗时上报 ManagerAgent 触发重规划。详见 →[10_弹窗检测与错误回传设计](./10_弹窗检测与错误回传设计.md)。
+> **经验回写分支**（经验沉淀层，→[12_经验沉淀层设计](./12_经验沉淀层设计.md)）：重试切换备选方法且验证 `passed=True` 时调 `ExperienceLearner.record_success(intent, key, method)`；复用 learned/candidate 条目验证失败时调 `record_failure`；缓冲纯内存累积，不在步骤内写盘。
 
 ```python
 class OperatorAgent:
@@ -233,7 +238,7 @@ class OperatorAgent:
                     self.path_planner = PathPlanner(consumer)
                     self.action_resolver = ActionMethodResolver()
                 except ProfileNotFoundException:
-                    self.path_planner = None  # 降级到纯视觉
+                    self.path_planner = None  # 降级到实时扫描/语义键鼠兜底链（G12）
             
             # ── 渐进感知（L0→L3 自适应）──
             observation = await self.perception.observe(
@@ -459,7 +464,7 @@ graph TB
     B -->|否| C[ProfileLoader 加载]
     C --> D{Profile 存在?}
     D -->|是| E[初始化 PathPlanner]
-    D -->|否| F[降级到纯视觉]
+    D -->|否| F[降级：实时扫描+语义键鼠兜底链 G12]
     B -->|是| E
     E --> G[PerceptionEngine.observe]
     F --> G
@@ -625,10 +630,11 @@ def build_operator_graph():
 |--------|---------|------|
 | ManagerAgent 任务调度 | `agents/manager.py` | ✅ 已完成（MVP 线性调度：目标识别三键+Profile 发现 → 窗口定位/拉起 → Profile 检查/自动探查 → 分派 → 任务级终验）；多任务 DAG 分解/动态重规划未实现（decompose_task 单任务、replan 占位） |
 | OperatorAgent 单步闭环 | `agents/operator.py` | ✅ 已完成（规则决策→LLM 兜底→安全→执行→弹窗检测/恢复→验证→记录；计划执行 _execute_plan） |
-| InspectorAgent 探查 | `agents/inspector.py` | ✅ 已完成（菜单 ExpandCollapse 程序化展开 C01、快捷键提取、title_pattern C06、completeness 评分 C08、探查中弹窗检测 C04） |
+| InspectorAgent 探查 | `agents/inspector.py` | ✅ 已完成（菜单 ExpandCollapse 程序化展开 C01、快捷键提取、title_pattern C06、completeness 评分 C08、探查中弹窗检测 C04；G12：app_family 应用族识别 + Alt 助记符双路采集） |
 | VerifierAgent 任务级终验 | `agents/verifier_agent.py` | ✅ 已完成（四信号加权；错误弹窗信号可推翻成功） |
-| ActionExecutor | `agents/executor.py` | ✅ 已完成（Pattern/快捷键/键盘直输/click_xy；可见性检查 C09、stale 重定位 C10 恰好一次） |
+| ActionExecutor | `agents/executor.py` | ✅ 已完成（Pattern/快捷键/键盘直输/click_xy；可见性检查 C09、stale 重定位 C10 恰好一次；G12：keys_seq 助记符链 + CLIPBOARD_WRITE 剪贴板通道带备份恢复） |
 | OrchestrationBackend | `agents/orchestration.py` | ✅ LocalBackend 已实现并接入 manager（异常降级直调）；HiClawBackend 签名桩（`integrations/hiclaw_backend.py` NotImplementedError） |
+| 经验回写（经验沉淀层，docs/12 / §C.4） | `agents/operator.py` + `agents/manager.py` + `profile/learning.py` | ✅ 已实现：operator 装配 ExperienceLearner（每任务 reset；T1 备选快捷键切换验证通过记 learned，_learn_failure 上报复用失败）；manager 在终验后仅任务成功时 flush（失败不落脏数据，异常仅告警不阻塞）；test_learning 15 用例全绿 |
 | LangGraph 状态机 | `agents/graph.py` | 🔌 占位（NotImplementedError；operator 用简单循环） |
 
 ### C.2 关键决策点与降级路径
@@ -637,6 +643,7 @@ def build_operator_graph():
 2. **编排降级**：backend.assign_task 异常 → 直调 operator.execute_task；自动探查异常 → 无 Profile 纯实时感知执行
 3. **弹窗恢复预算**：_execute_plan 错误弹窗触发 PopupRecoveryPlanner（如文件名消毒重试），max_recoveries 防死循环（docs/10）
 4. **终验推翻规则**：任务级终验仅「错误对话框」确定性信号可推翻成功，其余信号仅记录置信度
+5. **通道阶梯兜底（G12/C12）**：planner 路径优先级 快捷键→菜单→Alt 助记符链→直点→常识快捷键；UIA 不足时 degradation 实时扫描未命中接语义键鼠兜底链（plan_semantic_fallback），不再只有视觉一条路；L0 程序级通道适配器为后续增强（docs/02 §B.4）
 
 ### C.3 Operator 决策闭环（规则→LLM 兜底→宿主代答）
 
@@ -660,4 +667,31 @@ flowchart TB
     J --> O[弹窗检测 popup_detector docs/10]
     O -->|错误弹窗| P[PopupRecoveryPlanner 恢复重试 预算内]
     P --> J
+```
+
+### C.4 经验回写职责与触发条件（经验沉淀层，已实现）
+
+统一方案见 →[12_经验沉淀层设计](./12_经验沉淀层设计.md)，本节定义 Agent 侧职责分工：
+
+| Agent/入口 | 职责 | 触发条件 |
+|-----------|------|---------|
+| OperatorAgent | 记录步骤级成功/失败事件（record_success / record_failure） | T1：重试切换备选方法后验证 passed=True；复用 learned/candidate 条目验证失败 |
+| ManagerAgent | 任务级批量落盘（ExperienceLearner.flush → Store 原子写） | T2：任务成功结束（StepResult.completed）；中途失败不落脏数据 |
+| MCP deskpilot_act | 宿主决策动作执行成功记 candidate（低置信，待复用验证晋升） | T3：executor 返回 success（未经 ResultVerifier） |
+| MCP deskpilot_calibrate / commit_calibration | 视觉标定元素写入 Profile（vision 锚点） | T4：宿主回传元素清单通过校验（bbox 在客户区内/名称非空/≤100 条） |
+
+共同约束：被 SafetyGuard 拒绝的动作不沉淀；common_shortcut 常识来源不沉淀；写盘失败仅告警不阻塞任务；`semantic_channels_enabled` 关闭时新沉淀档位不参与规划（行为回退）。
+
+```mermaid
+flowchart TB
+    A[执行闭环每一步] --> B{验证通过?}
+    B -->|备选方法首次成功 T1| C[record_success 内存缓冲]
+    B -->|复用 learned 失败| D[record_failure 计数]
+    B -->|通过| E[继续任务]
+    C --> E
+    D --> E
+    E --> F{任务成功结束?}
+    F -->|是 T2| G[ManagerAgent 触发 flush]
+    G --> H[合并去重 → Store 原子写 Profile]
+    F -->|否| I[缓冲丢弃 不落脏数据]
 ```

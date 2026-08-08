@@ -21,6 +21,11 @@ def test_static_risk_medium():
     assert rules.classify_static_risk("type_text") == RiskLevel.MEDIUM
 
 
+def test_static_risk_clipboard_write_is_medium():
+    """P0-3：剪贴板写入为全局共享资源副作用，静态分级 MEDIUM"""
+    assert rules.classify_static_risk("clipboard_write") == RiskLevel.MEDIUM
+
+
 def test_static_risk_low_default():
     assert rules.classify_static_risk("click") == RiskLevel.LOW
     assert rules.classify_static_risk("scroll") == RiskLevel.LOW

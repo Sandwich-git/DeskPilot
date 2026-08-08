@@ -48,8 +48,9 @@ class ActionType(str, Enum):
     RIGHT_CLICK = "right_click"
     DOUBLE_CLICK = "double_click"
     TYPE_TEXT = "type_text"               # 文本输入（Value Pattern 优先）
-    PRESS_SHORTCUT = "press_shortcut"     # 快捷键（如 "Ctrl+S"）
+    PRESS_SHORTCUT = "press_shortcut"     # 快捷键（如 "Ctrl+S"；params.keys_seq 支持助记符链 P0-4）
     CLICK_MENU = "click_menu"             # 菜单路径（path 列表）
+    CLIPBOARD_WRITE = "clipboard_write"   # 剪贴板写入+粘贴（P0-3 免元素定位内容通道，带备份恢复）
     SELECT = "select"                     # 选择项（SelectionItem Pattern）
     TOGGLE = "toggle"                     # 切换（Toggle Pattern）
     EXPAND = "expand"                     # 展开（ExpandCollapse Pattern）
@@ -91,6 +92,8 @@ class Action(BaseModel):
     expected_element: Optional[str] = None             # 预期出现的元素（验证用）
     source_path: Optional[list[str]] = None            # 菜单路径（CLICK_MENU）
     shortcut: Optional[str] = None                     # 快捷键（PRESS_SHORTCUT）
+    # ── v1.3 执行闭环扩展（PTrade 整改批次；可选，旧调用方不传无影响）──
+    expected_effect: Optional[dict[str, Any]] = None   # 动作效果验证声明（{"type": "tab_active"/"region_changed", ...}）
     risk_level: RiskLevel = RiskLevel.LOW              # 执行前由 SafetyGuard 回填
 
 
