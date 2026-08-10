@@ -537,6 +537,13 @@ class DeskPilotMCPServer:
             hwnd = (manager.window_manager.find_window(process_name=target_app)
                     or manager.window_manager.find_window(
                         title_pattern=f"*{target_app}*") or 0)
+            if not hwnd:
+                return "[FAIL] 未找到目标窗口"
+            # v2.0 焦点保障：重放路径同样依赖前台窗口（键盘操作）
+            try:
+                manager.window_manager.ensure_focus(hwnd)
+            except Exception as e:
+                return f"[FAIL] 目标窗口焦点切换失败（操作将发送到错误窗口）: {e}"
             profile = await manager.profile_store.get_by_app_name(target_app)
             if profile is None:
                 return "[FAIL] 无 Profile（先 deskpilot_inspect）"

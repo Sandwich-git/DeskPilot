@@ -123,6 +123,12 @@ class DeskPilotSkill:
         if not hwnd:
             raise WindowNotFound(f"未找到 {name} 的窗口，请先打开该软件")
 
+        # v2.0 焦点保障：探查阶段键盘操作（Esc/PageDown/Ctrl+Home）依赖前台窗口
+        try:
+            wm.ensure_focus(hwnd)
+        except Exception as e:
+            logger.warning("探查焦点切换失败（继续执行）: %s", e)
+
         inspector = InspectorAgent(window_manager=wm)
         store = SoftwareProfileStore()
         # 重探合并（探测修复批次）：保留旧 Profile 的经验/标注/标定资产

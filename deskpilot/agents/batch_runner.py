@@ -344,15 +344,20 @@ class BatchRunner:
                 and action.params.get("method") == "keyboard")
 
     def _run_keyboard_group(self, group: list[tuple[int, Action]], hwnd: int) -> dict:
-        """连续键盘动作合并为单事务：一次聚焦 + 顺序发送（O7）"""
+        """连续键盘动作合并为单事务：一次聚焦 + 顺序发送（O7，v2.1 焦点预检）"""
         t0 = time.monotonic()
         first_step = group[0][0]
         try:
-            self._focus_best_effort(hwnd)
+            if not self._focus_best_effort(hwnd):
+                return {"step": first_step, "type": "keyboard_group", "ok": False,
+                        "error": f"焦点切换失败（hwnd={hwnd} 未成为前台窗口，" 
+                                 "键盘操作将发送到错误窗口）",
+                        "duration_ms": int((time.monotonic() - t0) * 1000)}
             for _i, action in group:
                 if action.type == ActionType.PRESS_SHORTCUT:
                     self.executor._press_single_shortcut(
-                        action.shortcut or action.params.get("keys", ""))
+                        action.shortcut or action.params.get("shortcut", "")
+                        or action.params.get("keys", ""))
                 else:
                     self.executor._send_keys(str(action.params.get("text", "")))
                 time.sleep(_KEY_GROUP_INTERVAL)
@@ -367,13 +372,45 @@ class BatchRunner:
                     "duration_ms": int((time.monotonic() - t0) * 1000)}
 
     @staticmethod
-    def _focus_best_effort(hwnd: int) -> None:
-        """尽力聚焦目标窗口（失败不阻断：键盘可能已作用于正确窗口）"""
+    def _focus_best_effort(hwnd: int) -> bool:
+        """尽力聚焦目标窗口（Alt 键技巧 + AttachThreadInput 强路径，v2.1 加固）。
+
+        返回是否成功将目标窗口设为前台窗口。
+        """
         if not hwnd:
-            return
+            return False
         try:  # pragma: no cover - 依赖真实系统
+            import ctypes
+
             import win32gui
 
-            win32gui.SetForegroundWindow(hwnd)
+            if win32gui.GetForegroundWindow() == hwnd:
+                return True
+            user32 = ctypes.windll.user32
+            VK_MENU = 0x12
+            # 重试 2 次：首次 Alt 技巧，失败后 AttachThreadInput 强路径
+            for _attempt in range(2):
+                user32.keybd_event(VK_MENU, 0, 0, 0)
+                user32.keybd_event(VK_MENU, 0, 2, 0)
+                win32gui.SetForegroundWindow(hwnd)
+                time.sleep(0.3)
+                if win32gui.GetForegroundWindow() == hwnd:
+                    return True
+                # 强路径：挂接前台线程取得前台权限
+                fg_hwnd = win32gui.GetForegroundWindow()
+                fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None)
+                our_tid = user32.GetWindowThreadProcessId(hwnd, None)
+                if fg_tid and our_tid and fg_tid != our_tid:
+                    attached = bool(user32.AttachThreadInput(our_tid, fg_tid, True))
+                    try:
+                        win32gui.BringWindowToTop(hwnd)
+                        win32gui.SetForegroundWindow(hwnd)
+                    finally:
+                        if attached:
+                            user32.AttachThreadInput(our_tid, fg_tid, False)
+                    time.sleep(0.3)
+                    if win32gui.GetForegroundWindow() == hwnd:
+                        return True
+            return False
         except Exception:
-            pass
+            return False

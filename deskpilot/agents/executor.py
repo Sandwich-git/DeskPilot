@@ -105,6 +105,11 @@ class ActionExecutor:
         """执行动作（同步阻塞；调用方负责放工作线程）"""
         start = time.monotonic()
         try:
+            # v2.0 焦点保障：键盘动作完全依赖前台窗口，执行前确保目标窗口聚焦
+            # （覆盖所有调用路径：operator/batch_runner/MCP，防止操作发到 Chrome 等无关窗口）
+            if hwnd and action.type in (ActionType.PRESS_SHORTCUT, ActionType.TYPE_TEXT,
+                                        ActionType.CLIPBOARD_WRITE):
+                self._ensure_focus(hwnd)
             method = self._dispatch(action, hwnd)
             self._post_action_wait()
             return ActionResult(success=True, method_used=method,
@@ -128,7 +133,7 @@ class ActionExecutor:
                 hwnd = fg
         t = action.type
         if t == ActionType.PRESS_SHORTCUT:
-            return self._press_shortcut(action)
+            return self._press_shortcut(action, hwnd)
         if t == ActionType.TYPE_TEXT:
             return self._type_text(action, hwnd)
         if t == ActionType.CLICK_MENU:
@@ -168,9 +173,54 @@ class ActionExecutor:
         except Exception:
             return 0
 
+    @staticmethod
+    def _ensure_focus(hwnd: int) -> bool:
+        """确保目标窗口在前台（键盘动作前置条件，v2.1 加固）。
+
+        Alt 键技巧绕过 Windows 前台锁定策略；失败时重试并尝试 AttachThreadInput
+        强路径。返回是否成功聚焦（调用方可据此决定是否阻断执行）。
+        """
+        if not hwnd:
+            return False
+        try:  # pragma: no cover - 依赖真实系统
+            import ctypes
+
+            import win32gui
+
+            if win32gui.GetForegroundWindow() == hwnd:
+                return True
+            user32 = ctypes.windll.user32
+            VK_MENU = 0x12
+            # 重试 2 次：首次 Alt 技巧，失败后 AttachThreadInput 强路径
+            for attempt in range(2):
+                user32.keybd_event(VK_MENU, 0, 0, 0)
+                user32.keybd_event(VK_MENU, 0, 2, 0)
+                win32gui.SetForegroundWindow(hwnd)
+                time.sleep(0.3)
+                if win32gui.GetForegroundWindow() == hwnd:
+                    return True
+                # 强路径：挂接前台线程取得前台权限
+                fg_hwnd = win32gui.GetForegroundWindow()
+                fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None)
+                our_tid = user32.GetWindowThreadProcessId(hwnd, None)
+                if fg_tid and our_tid and fg_tid != our_tid:
+                    attached = bool(user32.AttachThreadInput(our_tid, fg_tid, True))
+                    try:
+                        win32gui.BringWindowToTop(hwnd)
+                        win32gui.SetForegroundWindow(hwnd)
+                    finally:
+                        if attached:
+                            user32.AttachThreadInput(our_tid, fg_tid, False)
+                    time.sleep(0.3)
+                    if win32gui.GetForegroundWindow() == hwnd:
+                        return True
+            return False
+        except Exception:
+            return False  # 调用方（MCP）已有硬失败兜底；operator 路径 degrade 到规则重试
+
     # ── 快捷键 ───────────────────────────────────────────────────────
 
-    def _press_shortcut(self, action: Action) -> str:
+    def _press_shortcut(self, action: Action, hwnd: int = 0) -> str:
         # 助记符链（P0-4）：params.keys_seq 为按键序列，如 ["Alt+F", "O"]，逐段执行
         keys_seq = action.params.get("keys_seq")
         if keys_seq:
