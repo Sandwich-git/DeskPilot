@@ -10,7 +10,7 @@ dependencies = [
     # UIA 交互层（docs/07 §6.1）
     "uiautomation>=2.0.18",
     "comtypes>=1.2.0",
-    "pywin32>=306",
+    "pywin32>=312",
     "psutil>=5.9.0",
     # 截图与图像
     "mss>=9.0.1",
