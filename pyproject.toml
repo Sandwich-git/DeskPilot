@@ -39,7 +39,7 @@ dev = [
 # LangGraph / MCP 为 Day 8+ 可选增强，MVP 不启用（docs/08 §2.2）
 orchestration = [
     "langgraph>=1.0.0,<1.1",
-    "langgraph-checkpoint-sqlite>=2.0.0",
+    "langgraph-checkpoint-sqlite>=3.1.1",
 ]
 mcp = [
     "mcp>=1.27.0,<2.0",
