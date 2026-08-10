@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     # 注册表后端类型：local / github / http（docs/18 §2）
     registry_backend: str = "local"
     # GitHub-based 注册表仓库（docs/18 §2.1）
-    registry_github_repo: str = "deskpilot/profiles"
+    registry_github_repo: str = "Sandwich-git/DeskPilot-profiles"
     # manifest 本地缓存 TTL（秒；避免每次检索都拉取远程）
     registry_manifest_cache_ttl: int = 3600
     # HTTP Registry 服务端点（docs/18 §2.2 M5）

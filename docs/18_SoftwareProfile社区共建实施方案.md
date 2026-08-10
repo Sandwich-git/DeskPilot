@@ -99,7 +99,7 @@ class GitHubRegistry:
     下载：github.com/<org>/deskpilot-profiles/releases/download/<tag>/<filename>
     发布：通过 PR 提交（CLI 自动生成 PR 链接）
     """
-    def __init__(self, repo: str = "deskpilot/profiles",
+    def __init__(self, repo: str = "Sandwich-git/DeskPilot-profiles",
                  manifest_url: str = "", download_base: str = ""):
         ...
 
@@ -117,7 +117,7 @@ class GitHubRegistry:
 ```python
 # config.py 新增
 registry_backend: str = "local"            # local / github / http（未来）
-registry_github_repo: str = "deskpilot/profiles"
+registry_github_repo: str = "Sandwich-git/DeskPilot-profiles"
 ```
 
 ```python
@@ -215,7 +215,7 @@ deskpilot publish Notepad --community
 # ✓ 隐私脱敏完成（移除 2 条绝对路径，清除 3 条本地经验）
 # ✓ Schema 校验通过（schema_version=1.3, layout_version=1.0）
 # ✓ 安全扫描通过（无高危快捷键）
-# ✓ 已生成 PR: https://github.com/deskpilot/profiles/pull/42
+# ✓ 已生成 PR: https://github.com/Sandwich-git/DeskPilot-profiles/pull/42
 #   等待 CI 校验 + 社区 Review 后合并
 ```
 
@@ -874,7 +874,7 @@ secure_remote_profile(profile)
 | 环境变量 | 默认值 | 用途 | 引入里程碑 |
 |----------|--------|------|------------|
 | `DESKPILOT_REGISTRY_BACKEND` | `local` | 注册表后端（local/github/http） | M2 |
-| `DESKPILOT_REGISTRY_GITHUB_REPO` | `deskpilot/profiles` | GitHub 仓库地址 | M2 |
+| `DESKPILOT_REGISTRY_GITHUB_REPO` | `Sandwich-git/DeskPilot-profiles` | GitHub 仓库地址 | M2 |
 | `DESKPILOT_REGISTRY_MANIFEST_CACHE_TTL` | `3600` | manifest 缓存 TTL（秒） | M2 |
 | `DESKPILOT_REGISTRY_ENDPOINT` | `http://localhost:8900` | HTTP Registry 服务地址 | M5 |
 | `DESKPILOT_REGISTRY_SERVER_PORT` | `8900` | Registry 服务监听端口 | M5 |

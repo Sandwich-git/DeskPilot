@@ -119,7 +119,7 @@ manifest 更新后，客户端下次 `search()` 自动获取最新索引。
 | 环境变量 | 默认值 | 说明 |
 |----------|--------|------|
 | `DESKPILOT_REGISTRY_BACKEND` | `local` | `local` / `github` / `http` |
-| `DESKPILOT_REGISTRY_GITHUB_REPO` | `deskpilot/profiles` | GitHub 注册表仓库 |
+| `DESKPILOT_REGISTRY_GITHUB_REPO` | `Sandwich-git/DeskPilot-profiles` | GitHub 注册表仓库 |
 | `DESKPILOT_REGISTRY_MANIFEST_CACHE_TTL` | `3600` | manifest 缓存 TTL（秒） |
 | `DESKPILOT_REGISTRY_ENABLED` | `true` | 是否启用 L3 远程层 |
 | `DESKPILOT_REMOTE_PROFILE_MAX_ELEMENTS` | `10000` | 远程 Profile 元素上限 |

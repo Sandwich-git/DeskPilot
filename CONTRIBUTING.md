@@ -337,7 +337,7 @@ deskpilot publish Notepad
 deskpilot publish Notepad --community
 # 输出：
 # [OK] 已发布 Notepad rev=1（sha256=abc123... completeness=0.85 backend=GitHubRegistry）
-# 请提交 PR 到 https://github.com/deskpilot/profiles
+# 请提交 PR 到 https://github.com/Sandwich-git/DeskPilot-profiles
 ```
 
 ### 质量标准
