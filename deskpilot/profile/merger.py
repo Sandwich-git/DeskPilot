@@ -39,13 +39,57 @@ def _scroll_key(sd: ScrollDescriptor) -> str:
     return sd.automation_id or f"{sd.control_type}|{sd.container_name or ''}"
 
 
+def _dedup_elements(profile: SoftwareProfile) -> None:
+    """v1.7 去重守卫：按元素唯一键去重 interactive_elements，保留首个。
+
+    去重键优先级：automation_id > fallback_id（name+class_name+bbox）。
+    同时清理 context_menus 和 dialog_elements 的重复项。
+    """
+    # 元素去重
+    seen_keys: set[str] = set()
+    deduped: list[UIAElement] = []
+    for el in profile.interactive_elements:
+        key = _element_key(el)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped.append(el)
+    removed = len(profile.interactive_elements) - len(deduped)
+    profile.interactive_elements = deduped
+
+    # 右键菜单去重
+    menu_seen: set[tuple[str, str]] = set()
+    deduped_menus: list = []
+    for cm in profile.context_menus:
+        key = (cm.label, cm.trigger_element)
+        if key not in menu_seen:
+            menu_seen.add(key)
+            deduped_menus.append(cm)
+    profile.context_menus = deduped_menus
+
+    # 对话框元素去重
+    dialog_seen: set[tuple[str, str]] = set()
+    deduped_dialogs: list = []
+    for de in profile.dialog_elements:
+        key = (de.dialog_title, de.element_name)
+        if key not in dialog_seen:
+            dialog_seen.add(key)
+            deduped_dialogs.append(de)
+    profile.dialog_elements = deduped_dialogs
+
+    if removed:
+        logger.info("去重守卫: 移除 %d 个重复元素", removed)
+
+
 def merge_profiles(old: Optional[SoftwareProfile],
                    new: SoftwareProfile) -> SoftwareProfile:
     """重探合并：new 为基座，old 的经验/标注/标定资产嫁接其上。
 
     old 为 None 时直接返回 new（首次探查路径不变）。
+    v1.7 增强：所有写入前执行去重守卫，防止重复元素累积。
     """
     if old is None:
+        # ── v1.7 去重守卫：首次探查也去重 ──
+        _dedup_elements(new)
         return new
 
     merged = new.model_copy(deep=True)
@@ -104,6 +148,35 @@ def merge_profiles(old: Optional[SoftwareProfile],
 
     # ── 7. Profile 级语义标签并集 ──
     merged.semantic_tags = sorted(set(old.semantic_tags) | set(merged.semantic_tags))
+
+    # ─ 8. v1.7 右键菜单合并（去重）──
+    old_menu_keys = {(cm.label, cm.trigger_element) for cm in old.context_menus}
+    for cm in merged.context_menus:
+        key = (cm.label, cm.trigger_element)
+        if key in old_menu_keys:
+            # 旧菜单项优先（可能有人工标注）
+            old_cm = next((c for c in old.context_menus
+                          if (c.label, c.trigger_element) == key), None)
+            if old_cm and old_cm.source in ("manual", "ocr"):
+                cm.source = old_cm.source
+                cm.ocr_confidence = old_cm.ocr_confidence
+    # 合并旧菜单中新增的项
+    new_menu_keys = {(cm.label, cm.trigger_element) for cm in merged.context_menus}
+    for cm in old.context_menus:
+        if (cm.label, cm.trigger_element) not in new_menu_keys:
+            merged.context_menus.append(cm.model_copy(deep=True))
+
+    # ── 9. v1.7 对话框元素合并（去重）──
+    old_dialog_keys = {(de.dialog_title, de.element_name)
+                       for de in old.dialog_elements}
+    new_dialog_keys = {(de.dialog_title, de.element_name)
+                       for de in merged.dialog_elements}
+    for de in old.dialog_elements:
+        if (de.dialog_title, de.element_name) not in new_dialog_keys:
+            merged.dialog_elements.append(de.model_copy(deep=True))
+
+    # ── 10. v1.7 最终去重守卫 ──
+    _dedup_elements(merged)
 
     logger.info("Profile 合并完成: %s（保留经验快捷键=%d, vision元素=%d, 拖拽=%d）",
                 merged.app_name, len(kept),

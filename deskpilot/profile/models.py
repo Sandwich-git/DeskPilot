@@ -33,6 +33,19 @@ v1.5（坐标换算+感知融合+截图加速，docs/17）：
   state_fingerprints（基线指纹缓存）。
 - UIAElement 新增 ratio_rect（归一化比例 bbox）/ offset_from（锚点偏移坐标）。
 均为可选字段，旧 1.0/1.1/1.2/1.3 文件容忍加载。
+
+v1.7（PTrade 实操经验落地）：
+- ContextMenuItem 新增 source/ocr_confidence/menu_bbox（OCR 兜底来源标记）。
+- SoftwareProfile.render_tier 自动填充（探查期根据 UIA 元素数判定）。
+- 视觉元素自动标注 semantic_tag（规则引擎，无需 LLM）。
+- 右键菜单内容感知触发（优先内容区元素）。
+均为可选字段，旧文件容忍加载。
+
+v1.8（跨机器可移植性改进）：
+- UIAElement 新增 structural_sig（结构拓扑签名，DPI 不变的辅助匹配通道）。
+- 探查阶段为 UIA 元素补算 ratio_rect / offset_from（改进 A）。
+- relocate 支持 DPI 感知搜索（改进 B）。
+均为可选字段，旧文件容忍加载。
 """
 from __future__ import annotations
 
@@ -41,7 +54,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-SCHEMA_VERSION = "1.3"
+SCHEMA_VERSION = "1.8"
 # 下一次 major 演进预留：注意分片存储/语义检索走独立的 layout_version（docs/14 §3 R1），
 # 不触发 schema major bump；此处预留的是字段契约级的破坏性变更位
 _NEXT_MAJOR_SCHEMA_VERSION = "2.0"
@@ -73,6 +86,11 @@ class UIAElement(BaseModel):
     #   新格式（per-axis）: {"x": {"ref": "锚点名", "dx": 偏移}, "y": {"ref": "锚点名", "dy": 偏移}}
     #   旧格式（兼容）:    {"ref": "锚点名", "dx": x偏移, "dy": y偏移}
     #   X/Y 轴可使用不同参照锚点（如文件面板宽度变化时，X 参照面板边界锚点，Y 参照工具栏锚点）
+    # ── v1.5.2 探查预选参照锚点（inspector 阶段标记，标定阶段消费）──
+    is_ref_anchor: bool = False              # 探查预选为参照锚点（S1/S2 级稳定）
+    ref_stability: str = ""                  # "S1"（结构固定）| "S2"（半稳定）| ""（非参照）
+    # ── v1.8 结构拓扑签名（DPI 不变辅助匹配，docs/20 §9.5）──
+    structural_sig: Optional[dict[str, Any]] = None  # 结构拓扑签名（方位角+距离比+类型编码）
 
     @property
     def fallback_id(self) -> str:
@@ -203,6 +221,39 @@ class Region(BaseModel):
     elements: list[str] = Field(default_factory=list)  # 该区域内元素的标识列表
 
 
+class ContextMenuItem(BaseModel):
+    """右键菜单项（v1.6 增强探查 + v1.7 OCR 兜底）：触发区域的右键上下文菜单条目"""
+    label: str                                   # 菜单项文本（如 "重命名"、"删除"）
+    shortcut: Optional[str] = None               # 关联快捷键（如 "F2"）
+    path: list[str] = Field(default_factory=list)  # 完整路径（如 ["文件列表", "重命名"]）
+    trigger_element: str = ""                    # 触发右键的元素名/区域名
+    # ── v1.7 来源与 OCR 扩展（PTrade 实操；可选，旧文件取默认值）──
+    source: str = "uia"                          # "uia" | "ocr" | "manual"
+    ocr_confidence: float = 0.0                  # OCR 置信度（0~1，source=ocr 时有效）
+    menu_bbox: Optional[tuple[int, int, int, int]] = None  # 菜单弹出区域的 bbox
+
+
+class StateVariant(BaseModel):
+    """页面状态变体（v1.6 增强探查）：同一页面在不同状态下的元素快照
+
+    如研究页「无文件打开」vs「打开文本文件后」vs「打开代码文件后」，
+    不同状态下可见/可用的交互元素不同，逐状态标定可提升覆盖率。
+    """
+    state_name: str                              # 状态名（如 "研究页-编辑器打开"）
+    page_context: str = ""                       # 所属页面上下文
+    new_element_names: list[str] = Field(default_factory=list)  # 该状态新增的元素名
+    element_count: int = 0                       # 该状态可见元素总数
+
+
+class DialogElement(BaseModel):
+    """对话框/弹窗元素（v1.6 增强探查）：由按钮触发的对话框内交互元素"""
+    dialog_title: str = ""                       # 对话框标题
+    element_name: str = ""                       # 元素名
+    control_type: str = ""                       # 控件类型
+    bounding_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+    trigger_button: str = ""                     # 触发该对话框的按钮名
+
+
 class LaunchMethod(BaseModel):
     """应用拉起方式"""
     command: Optional[str] = None                # 如 "notepad.exe"
@@ -270,6 +321,16 @@ class SoftwareProfile(BaseModel):
     # ── v1.5 坐标换算+感知融合+截图加速（docs/17；可选，旧文件取默认值）──
     render_tier: str = ""                        # UI 渲染层级："uia_rich" | "hybrid" | "self_drawn"
     state_fingerprints: dict[str, dict[str, Any]] = Field(default_factory=dict)  # 基线指纹缓存
+    # ── v1.5.2 探查预选参照锚点（inspector 识别，标定阶段消费）──
+    ref_anchor_names: list[str] = Field(default_factory=list)  # 预选参照锚点名清单
+    # ── v1.6 增强探查（PTrade 完整探查方案：滚动/右键/对话框/多状态/辅助窗口）──
+    context_menus: list[ContextMenuItem] = Field(default_factory=list)    # 右键菜单探查结果
+    state_variants: list[StateVariant] = Field(default_factory=list)      # 多状态页面变体
+    dialog_elements: list[DialogElement] = Field(default_factory=list)    # 对话框元素探查
+    scroll_explored: bool = False                # 是否已执行滚动探查
+    context_menu_explored: bool = False          # 是否已执行右键菜单探查
+    dialog_explored: bool = False                # 是否已执行对话框探查
+    auxiliary_inspected: bool = False            # 是否已执行辅助窗口增量探查
 
     @model_validator(mode="before")
     @classmethod

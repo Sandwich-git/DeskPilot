@@ -3,7 +3,7 @@
 > **模块定位**：多 Agent 协作层，负责任务分解、执行调度、软件探查、结果验证，映射到 AgentTeams 框架的 Manager-TeamLeader-Worker 架构。  
 > **上游**：用户请求（MCP Server / CLI / SDK）  
 > **下游**：感知层（→[01_感知层设计](./01_感知层设计.md)）、SoftwareProfile 接入层（→[02_SoftwareProfile接入与推理机制](./02_SoftwareProfile接入与推理机制.md)）、安全与审计（→[04_安全与审计](./04_安全与审计.md)）  
-> **版本**：v1.0 | 2026-08-03
+> **版本**：v1.5 | 2026-08-08（同步代码实现）
 
 ---
 
@@ -355,7 +355,8 @@ class VerifierAgent:
     """
     
     async def verify(self, task: Task, before: Observation,
-                     after: Observation, action: Action) -> VerificationResult:
+                     after: Observation, action: Action,
+                     popup_events: Optional[list[dict]] = None) -> VerificationResult:
         ...
 ```
 
@@ -408,7 +409,7 @@ class TaskNode(BaseModel):
     target_window: Optional[int] = None
     max_steps: int = 50
     use_profile: bool = False
-    action_space: Optional[ActionSpaceSummary] = None
+    action_space: Optional[dict[str, Any]] = None    # ActionSpaceSummary 摘要（profile 包外不引类型）
     status: str = "pending"      # "pending" | "running" | "completed" | "failed"
 
 class TaskResult(BaseModel):

@@ -1,0 +1,92 @@
+name: Bug 报告
+description: 报告 DeskPilot 的 Bug
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢花时间报告 Bug！请尽量填写以下信息，帮助我们快速定位和修复问题。
+        如果是安全漏洞，请通过 SECURITY.md 中的私有渠道报告，**不要**在此提交。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 简要描述遇到的问题
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境信息
+      description: |
+        请填写以下信息：
+        - Windows 版本（如 Win11 23H2）
+        - Python 版本（如 3.11.8）
+        - DeskPilot 版本（如 0.1.0 或 main 分支 commit hash）
+        - 目标应用名称与版本
+      placeholder: |
+        - Windows: Win11 23H2
+        - Python: 3.11.8
+        - DeskPilot: 0.1.0
+        - 目标应用: 记事本 (Win11)
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 详细的操作步骤
+      placeholder: |
+        1. 运行 `deskpilot run "在记事本中输入 Hello"`
+        2. 等待探查完成...
+        3. 执行到第 X 步时出错
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+      description: 你认为应该发生什么
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 实际发生了什么（包括错误信息）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: perception-level
+    attributes:
+      label: 感知层级
+      description: 问题发生在哪一层感知？
+      options:
+        - L0（纯截图）
+        - L1（UIA 融合）
+        - L2（OmniParser 增强）
+        - 不确定 / 多层级
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志输出
+      description: |
+        请粘贴相关日志（`~/.deskpilot/audit/` 下的 JSONL 审计日志片段，或终端输出）。
+        注意：请脱敏处理，移除其中的个人信息。
+      render: shell
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: 补充信息
+      description: 截图、视频、或其他有助于定位问题的信息

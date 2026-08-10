@@ -1,0 +1,63 @@
+# CI - 自动化测试
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit-test:
+    name: Unit Tests (Python ${{ matrix.python-version }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]"
+
+      - name: Run unit tests
+        run: pytest tests/unit -q --timeout=60 -v
+
+      - name: Run contract checks
+        run: python scripts/check_contracts.py
+
+  integration-test:
+    name: Integration Tests (Windows Desktop)
+    runs-on: windows-latest
+    # 集成测试依赖真实 Windows 桌面环境，仅在 main 分支推送时执行
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]"
+
+      - name: Run integration tests
+        run: pytest tests/integration -q --timeout=120 -v
+        env:
+          # 集成测试可能需要关闭某些交互式组件
+          DESKPILOT_EXECUTOR_PYAUTOGUI_FAILSAFE: "false"

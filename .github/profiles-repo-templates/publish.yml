@@ -1,0 +1,71 @@
+# deskpilot-profiles 仓库合并后自动发布工作流模板
+# 复制此文件到 deskpilot-profiles 仓库的 .github/workflows/publish.yml
+# docs/18 §3.2
+name: Auto Publish
+on:
+  push:
+    branches: [main]
+    paths: ["profiles/**/*.json"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install DeskPilot
+        run: pip install deskpilot
+
+      - name: Rebuild manifest.json
+        run: |
+          python -c "
+          import json, hashlib, os
+          from pathlib import Path
+          from deskpilot.profile.models import SoftwareProfile
+
+          entries = []
+          for f in sorted(Path('profiles').rglob('*.json')):
+              data = json.loads(f.read_text())
+              p = SoftwareProfile.model_validate(data)
+              payload = f.read_text()
+              entries.append({
+                  'process_name': p.process_name,
+                  'app_name': p.app_name,
+                  'schema_version': p.schema_version,
+                  'profile_revision': int(f.stem.split('_')[-1]),
+                  'sha256': hashlib.sha256(payload.encode()).hexdigest(),
+                  'size': len(payload.encode()),
+                  'completeness': p.completeness,
+                  'filename': str(f.relative_to('profiles')),
+              })
+          Path('manifest.json').write_text(json.dumps(entries, indent=2, ensure_ascii=False))
+          print(f'manifest.json rebuilt: {len(entries)} entries')
+          "
+
+      - name: Commit manifest
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git diff --cached --quiet || git commit -m "chore: rebuild manifest.json"
+          git push
+
+      - name: Create Release for new profiles
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for f in $(git diff --name-only HEAD~1 HEAD | grep 'profiles/.*\.json$'); do
+            BASENAME=$(basename "$f" .json)
+            TAG="${BASENAME}"
+            echo "Creating release $TAG for $f"
+            gh release create "$TAG" "$f" --title "Profile $TAG" --notes "Auto-published from PR merge" || true
+          done

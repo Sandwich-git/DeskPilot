@@ -1,0 +1,974 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DeskPilot — GOAI Agent Infra 初赛方案</title>
+<style>
+  :root {
+    --primary: #1a56db;
+    --primary-light: #e8effc;
+    --accent: #f59e0b;
+    --accent2: #10b981;
+    --dark: #1e293b;
+    --gray: #64748b;
+    --light: #f8fafc;
+    --border: #e2e8f0;
+    --slide-w: 1280px;
+    --slide-h: 720px;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: "Source Han Sans CN", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    background: #94a3b8;
+    color: var(--dark);
+    line-height: 1.6;
+  }
+  .slide {
+    width: var(--slide-w);
+    min-height: var(--slide-h);
+    margin: 40px auto;
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: 0 8px 32px rgba(0,0,0,.18);
+    overflow: hidden;
+    position: relative;
+    page-break-after: always;
+  }
+  /* ── Cover ── */
+  .slide-cover {
+    background: linear-gradient(135deg, #1e3a8a 0%, #1a56db 50%, #3b82f6 100%);
+    color: #fff;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 80px 100px;
+  }
+  .slide-cover .badge {
+    display: inline-block;
+    background: rgba(255,255,255,.15);
+    border: 1px solid rgba(255,255,255,.3);
+    border-radius: 20px;
+    padding: 6px 20px;
+    font-size: 14px;
+    margin-bottom: 30px;
+    backdrop-filter: blur(4px);
+  }
+  .slide-cover h1 { font-size: 52px; font-weight: 800; margin-bottom: 16px; letter-spacing: -1px; }
+  .slide-cover .subtitle { font-size: 28px; opacity: .9; margin-bottom: 40px; }
+  .slide-cover .tagline { font-size: 18px; opacity: .7; border-top: 1px solid rgba(255,255,255,.2); padding-top: 24px; }
+  .slide-cover .logo-area {
+    position: absolute; bottom: 60px; right: 100px;
+    font-size: 14px; opacity: .6;
+  }
+  /* ── Chapter Divider ── */
+  .slide-divider {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 80px 100px;
+  }
+  .slide-divider .ch-label {
+    font-size: 16px; color: var(--primary); font-weight: 600;
+    text-transform: uppercase; letter-spacing: 2px; margin-bottom: 12px;
+  }
+  .slide-divider h2 { font-size: 42px; font-weight: 800; color: var(--dark); }
+  .slide-divider .weight-badge {
+    position: absolute; top: 40px; right: 60px;
+    background: var(--primary); color: #fff; border-radius: 20px;
+    padding: 8px 20px; font-size: 14px; font-weight: 600;
+  }
+  /* ── Content Slides ── */
+  .slide-content { padding: 50px 80px; }
+  .slide-content .ch-label {
+    font-size: 13px; color: var(--primary); font-weight: 600;
+    text-transform: uppercase; letter-spacing: 2px; margin-bottom: 6px;
+  }
+  .slide-content h3 { font-size: 30px; font-weight: 700; margin-bottom: 8px; color: var(--dark); }
+  .slide-content .hint { font-size: 14px; color: var(--gray); margin-bottom: 28px; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
+  /* ── One-pager (Slide 2) ── */
+  .one-pager { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin-top: 20px; }
+  .one-pager .card {
+    background: var(--light);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 20px;
+  }
+  .one-pager .card h4 {
+    font-size: 15px; font-weight: 700; color: var(--primary);
+    margin-bottom: 8px; display: flex; align-items: center; gap: 8px;
+  }
+  .one-pager .card h4 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); flex-shrink: 0; }
+  .one-pager .card p { font-size: 13px; color: var(--gray); }
+  .one-pager .card .value { font-size: 14px; color: var(--dark); font-weight: 500; margin-top: 6px; }
+  .intro-banner {
+    background: linear-gradient(135deg, var(--primary-light), #fff);
+    border: 1px solid var(--primary);
+    border-radius: 12px;
+    padding: 24px 32px;
+    margin-bottom: 20px;
+  }
+  .intro-banner h4 { font-size: 18px; color: var(--primary); margin-bottom: 8px; }
+  .intro-banner p { font-size: 14px; color: var(--dark); }
+  /* ── TOC ── */
+  .toc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 40px; margin-top: 30px; }
+  .toc-item {
+    display: flex; align-items: center; gap: 16px;
+    padding: 16px 20px;
+    background: var(--light);
+    border-radius: 10px;
+    border-left: 4px solid var(--primary);
+  }
+  .toc-item .num {
+    width: 36px; height: 36px; border-radius: 50%;
+    background: var(--primary); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 16px; flex-shrink: 0;
+  }
+  .toc-item .text { font-size: 15px; font-weight: 600; }
+  .toc-item .pct { font-size: 12px; color: var(--gray); }
+  /* ── Tables ── */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 16px 0; }
+  th { background: var(--primary); color: #fff; padding: 10px 12px; text-align: left; font-weight: 600; }
+  td { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  tr:nth-child(even) td { background: var(--light); }
+  /* ── Architecture Diagram (CSS) ── */
+  .arch-diagram { margin: 20px 0; }
+  .arch-layer {
+    border: 2px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin-bottom: 10px;
+    position: relative;
+  }
+  .arch-layer .layer-label {
+    position: absolute; top: -10px; left: 20px;
+    background: #fff; padding: 0 8px;
+    font-size: 12px; font-weight: 700; color: var(--primary);
+    text-transform: uppercase; letter-spacing: 1px;
+  }
+  .arch-boxes { display: flex; gap: 10px; flex-wrap: wrap; }
+  .arch-box {
+    flex: 1; min-width: 120px;
+    background: var(--primary-light);
+    border: 1px solid #bfdbfe;
+    border-radius: 8px;
+    padding: 12px;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--primary);
+  }
+  .arch-box.highlight { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .arch-box.green { background: #d1fae5; color: #065f46; border-color: #6ee7b7; }
+  .arch-box.amber { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+  .arch-box small { display: block; font-weight: 400; font-size: 11px; opacity: .8; margin-top: 4px; }
+  .arch-arrow { text-align: center; font-size: 20px; color: var(--gray); margin: 4px 0; }
+  /* ── Agent Topology ── */
+  .agent-topo { display: flex; gap: 16px; margin: 20px 0; align-items: flex-start; }
+  .agent-card {
+    flex: 1; border: 2px solid var(--border); border-radius: 12px;
+    padding: 16px; background: #fff;
+  }
+  .agent-card.manager { border-color: var(--primary); background: var(--primary-light); }
+  .agent-card h5 { font-size: 14px; margin-bottom: 6px; }
+  .agent-card p { font-size: 12px; color: var(--gray); }
+  .agent-card .role-tag {
+    display: inline-block; font-size: 11px; padding: 2px 8px;
+    border-radius: 10px; background: var(--primary); color: #fff; margin-bottom: 8px;
+  }
+  /* ── Metrics ── */
+  .metrics-row { display: flex; gap: 16px; margin: 20px 0; }
+  .metric-card {
+    flex: 1; text-align: center; padding: 20px;
+    background: var(--light); border-radius: 12px; border: 1px solid var(--border);
+  }
+  .metric-card .num { font-size: 36px; font-weight: 800; color: var(--primary); }
+  .metric-card .label { font-size: 13px; color: var(--gray); margin-top: 4px; }
+  /* ── Skill List ── */
+  .skill-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0; }
+  .skill-item {
+    border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+    background: var(--light);
+  }
+  .skill-item h5 { font-size: 14px; color: var(--dark); margin-bottom: 4px; }
+  .skill-item p { font-size: 12px; color: var(--gray); }
+  .skill-item .tag {
+    display: inline-block; font-size: 11px; padding: 2px 8px;
+    border-radius: 8px; background: #dbeafe; color: var(--primary); margin-top: 6px;
+  }
+  /* ── Comparison ── */
+  .compare-table th:first-child { text-align: left; }
+  .compare-table .check { color: var(--accent2); font-weight: 700; }
+  .compare-table .cross { color: #ef4444; font-weight: 700; }
+  .compare-table .ours { background: #eff6ff; }
+  /* ── Timeline ── */
+  .timeline { position: relative; margin: 20px 0; padding-left: 30px; }
+  .timeline::before { content: ''; position: absolute; left: 10px; top: 0; bottom: 0; width: 2px; background: var(--primary); }
+  .timeline-item { position: relative; margin-bottom: 16px; }
+  .timeline-item::before {
+    content: ''; position: absolute; left: -24px; top: 6px;
+    width: 12px; height: 12px; border-radius: 50%;
+    background: var(--primary); border: 2px solid #fff; box-shadow: 0 0 0 2px var(--primary);
+  }
+  .timeline-item.done::before { background: var(--accent2); box-shadow: 0 0 0 2px var(--accent2); }
+  .timeline-item .time { font-size: 12px; color: var(--gray); }
+  .timeline-item .desc { font-size: 14px; font-weight: 600; }
+  /* ── Footer ── */
+  .slide-footer {
+    position: absolute; bottom: 0; left: 0; right: 0;
+    height: 32px; background: var(--light); border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: flex-end;
+    padding: 0 20px; font-size: 11px; color: var(--gray);
+  }
+  /* ── Misc ── */
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .tag-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+  .tag-pill {
+    font-size: 12px; padding: 4px 12px; border-radius: 12px;
+    background: var(--primary-light); color: var(--primary); font-weight: 500;
+  }
+  .tag-pill.green { background: #d1fae5; color: #065f46; }
+  .tag-pill.amber { background: #fef3c7; color: #92400e; }
+  .callout {
+    background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px;
+    padding: 12px 16px; font-size: 13px; margin: 12px 0;
+  }
+  .callout strong { color: #92400e; }
+  .flow-box {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin: 12px 0; font-size: 13px;
+  }
+  .flow-step {
+    background: var(--primary-light); border: 1px solid #bfdbfe;
+    border-radius: 8px; padding: 8px 14px; font-weight: 600; color: var(--primary);
+  }
+  .flow-arrow { color: var(--gray); font-size: 18px; }
+  @media print {
+    body { background: #fff; }
+    .slide { box-shadow: none; margin: 0; border-radius: 0; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 1 · 封面
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-cover">
+  <div class="badge">GOAI 世界人工智能开源大赛 · 赛道一：新智基座 | Agent Infra</div>
+  <h1>DeskPilot</h1>
+  <div class="subtitle">Windows 桌面智能体框架<br>面向陌生软件的「探查 → Profile → 操作 → 验证」黄金链路</div>
+  <div class="tagline">聚焦复杂任务多 Agent 自主协同 — 让 AI Agent 像飞行员驾驭飞机一样，零配置操控每一款 Windows 软件</div>
+  <div class="logo-area">初赛方案 · 2026 年 8 月</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 2 · P0 一页纸速览
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-content">
+  <div class="ch-label">P0 · 一页纸速览</div>
+  <h3>作品简介</h3>
+  <div class="intro-banner">
+    <h4>DeskPilot — Desktop Pilot，桌面领航员</h4>
+    <p>一个开源的 Windows 桌面智能体框架，使 AI Agent 能在 100ms~2s 内理解任意 Windows 窗口，零配置即开即用地操作陌生软件。通过 SoftwareProfile 驱动的五级阶梯路径推理与四 Agent 协同闭环，在确定性、速度、安全性和可复用性上全面领先纯视觉方案。</p>
+  </div>
+  <div class="one-pager">
+    <div class="card">
+      <h4><span class="dot"></span>项目名称</h4>
+      <div class="value">DeskPilot — Windows 桌面智能体框架</div>
+      <p>为 AI Agent 提供操作陌生 Windows 软件的 Infra 能力</p>
+    </div>
+    <div class="card">
+      <h4><span class="dot"></span>问题与场景</h4>
+      <div class="value">AI Agent 无法零配置操控陌生桌面软件</div>
+      <p>纯视觉方案稳定性差、延迟高、不可审计；现有框架需手动配置 app.yaml</p>
+    </div>
+    <div class="card">
+      <h4><span class="dot"></span>核心解决方案</h4>
+      <div class="value">探查→Profile→操作→验证 黄金链路</div>
+      <p>Manager + Operator + Inspector + Verifier 四 Agent 协同，渐进式并行感知 L0-L3</p>
+    </div>
+    <div class="card">
+      <h4><span class="dot"></span>创新点与差异化</h4>
+      <div class="value">结构化 Profile + 五级阶梯兜底 + 金融级安全护栏</div>
+      <p>业界唯一同时具备运行时软件探查、非视觉通道兜底、dry_run/confirm/audit 三级安全机制的开源方案</p>
+    </div>
+    <div class="card">
+      <h4><span class="dot"></span>开放 / 复用价值</h4>
+      <div class="value">Apache 2.0 + MCP 标准协议 + Profile 社区共享</div>
+      <p>18 个 MCP 工具、AgentTeams Skill、CLI/SDK 三入口；SoftwareProfile 可跨团队共享复用</p>
+    </div>
+    <div class="card">
+      <h4><span class="dot"></span>当前进展</h4>
+      <div class="value">742 测试用例全绿 · Bench Mini 15/15 (100%)</div>
+      <p>13 篇设计文档 · 191 条契约签名零漂移 · MCP 18 工具 stdio 实测 · A/B 对比 Profile 加速 13%</p>
+    </div>
+  </div>
+  <div class="slide-footer">DeskPilot · GOAI Agent Infra 初赛方案</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 3 · 目录
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-content">
+  <h3 style="font-size:36px; margin-bottom:20px;">目录</h3>
+  <div class="toc-grid">
+    <div class="toc-item"><div class="num">1</div><div><div class="text">场景与价值</div><div class="pct">场景价值与行业可复制性 · 25%</div></div></div>
+    <div class="toc-item"><div class="num">5</div><div><div class="text">工程落地、运行验证与安全可审计</div><div class="pct">工程落地与安全可审计 · 20%</div></div></div>
+    <div class="toc-item"><div class="num">2</div><div><div class="text">方案总览</div><div class="pct">系统架构与端到端主流程</div></div></div>
+    <div class="toc-item"><div class="num">6</div><div><div class="text">开放 / 开源计划</div><div class="pct">开放 / 开源贡献 · 5%</div></div></div>
+    <div class="toc-item"><div class="num">3</div><div><div class="text">多 Agent 协同设计</div><div class="pct">多 Agent 协同与自主闭环能力 · 25%</div></div></div>
+    <div class="toc-item"><div class="num">7</div><div><div class="text">落地计划与进展</div><div class="pct">当前进展、里程碑与风险控制</div></div></div>
+    <div class="toc-item"><div class="num">4</div><div><div class="text">Skill 工程体系</div><div class="pct">Skill 工程体系与生态复用 · 25%</div></div></div>
+    <div class="toc-item"><div class="num">8</div><div><div class="text">团队介绍</div><div class="pct">团队成员与分工</div></div></div>
+  </div>
+  <div class="slide-footer">DeskPilot · GOAI Agent Infra 初赛方案</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 4 · 第一章分隔页
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-divider">
+  <div class="weight-badge">对应评分维度 · 25%</div>
+  <div class="ch-label">第一章</div>
+  <h2>场景与价值</h2>
+  <p style="font-size:16px; color:var(--gray); margin-top:16px; max-width:700px;">
+    目标用户、核心痛点、真实需求、业务价值、行业可复制性，以及创新点与差异化优势。
+  </p>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 5 · 场景与价值内容
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-content">
+  <div class="ch-label">第一章</div>
+  <h3>场景与价值</h3>
+  <div class="hint">面向所有需要 AI Agent 操控 Windows 软件的场景：金融交易、ERP 录入、办公自动化、RPA 升级</div>
+  <div class="two-col">
+    <div>
+      <h4 style="font-size:16px; margin-bottom:12px; color:var(--primary);">🎯 目标用户与核心痛点</h4>
+      <table>
+        <tr><th>用户群体</th><th>核心痛点</th></tr>
+        <tr><td>金融量化团队</td><td>PTrade 等交易软件无 API，Agent 需零配置自动操作且不能出错</td></tr>
+        <tr><td>企业 IT / RPA</td><td>传统 RPA 需逐个适配软件，陌生软件配置成本极高</td></tr>
+        <tr><td>AI Agent 开发者</td><td>纯视觉方案延迟高(5-10s)、不稳定、不可审计</td></tr>
+        <tr><td>ERP / SAP 运维</td><td>跨系统数据搬运需人工操作，效率低且易出错</td></tr>
+      </table>
+      <div class="callout" style="margin-top:16px;">
+        <strong>行业普遍性：</strong>任何需要 AI 操控 Windows 桌面软件的场景，都面临「陌生软件零配置适配」的共性难题。DeskPilot 的 SoftwareProfile 机制一次探查、反复复用。
+      </div>
+    </div>
+    <div>
+      <h4 style="font-size:16px; margin-bottom:12px; color:var(--primary);">💡 创新点与差异化优势</h4>
+      <div style="margin-bottom:12px;">
+        <div style="font-weight:700; font-size:14px; margin-bottom:4px;">① 运行时软件探查（零配置）</div>
+        <p style="font-size:13px; color:var(--gray);">从软件自身 UIA 运行时提取菜单/快捷键/交互模式，自动生成 SoftwareProfile。竞品 UFO³ 需手动编写 app.yaml。</p>
+      </div>
+      <div style="margin-bottom:12px;">
+        <div style="font-weight:700; font-size:14px; margin-bottom:4px;">② 五级阶梯路径兜底</div>
+        <p style="font-size:13px; color:var(--gray);">快捷键 > 菜单 > Alt 助记符 > 元素直点 > 常识快捷键，非视觉一条路走到底。纯视觉方案只有「看」一条路。</p>
+      </div>
+      <div style="margin-bottom:12px;">
+        <div style="font-weight:700; font-size:14px; margin-bottom:4px;">③ 金融级安全护栏</div>
+        <p style="font-size:13px; color:var(--gray);">dry_run 只读 + need_confirm 审批 + JSONL 全量审计，经 PTrade 金融交易场景实战验证。所有竞品均无此能力。</p>
+      </div>
+      <h4 style="font-size:16px; margin:16px 0 8px; color:var(--accent2);">📊 可量化价值</h4>
+      <div class="metrics-row" style="margin:0;">
+        <div class="metric-card" style="padding:12px;">
+          <div class="num" style="font-size:24px;">100%</div>
+          <div class="label">Bench Mini 成功率</div>
+        </div>
+        <div class="metric-card" style="padding:12px;">
+          <div class="num" style="font-size:24px;">+13%</div>
+          <div class="label">Profile 加速</div>
+        </div>
+        <div class="metric-card" style="padding:12px;">
+          <div class="num" style="font-size:24px;">&lt;100ms</div>
+          <div class="label">L0/L1 感知</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="slide-footer">DeskPilot · GOAI Agent Infra 初赛方案</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 6 · 第二章分隔页
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-divider">
+  <div class="ch-label">第二章</div>
+  <h2>方案总览</h2>
+  <p style="font-size:16px; color:var(--gray); margin-top:16px; max-width:700px;">
+    系统架构、端到端主流程与关键技术选型的必要性。
+  </p>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 7 · 方案总览内容（架构图）
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-content">
+  <div class="ch-label">第二章 · 承上启下</div>
+  <h3>方案总览 — 系统架构</h3>
+  <div class="hint">四层架构：用户交互层 → AgentTeams Skill 核心能力层 → 多智能体协作层 → 感知执行层 → 知识管理层</div>
+
+  <div class="arch-diagram">
+    <!-- 用户交互层 -->
+    <div class="arch-layer" style="border-color:#3b82f6;">
+      <div class="layer-label" style="color:#3b82f6;">用户交互层（三入口）</div>
+      <div class="arch-boxes">
+        <div class="arch-box">MCP Server<small>标准 MCP 协议 · 18 工具</small></div>
+        <div class="arch-box">AgentTeams Skill<small>核心能力封装 · Skill 形态</small></div>
+        <div class="arch-box">CLI + Python SDK<small>终端用户 / 开发者</small></div>
+      </div>
+    </div>
+    <div class="arch-arrow">▼</div>
+    <!-- 多 Agent 协作层 -->
+    <div class="arch-layer" style="border-color:#8b5cf6;">
+      <div class="layer-label" style="color:#8b5cf6;">多 Agent 协作层（AgentTeams）</div>
+      <div class="arch-boxes">
+        <div class="arch-box highlight">ManagerAgent<small>任务分解 · DAG 调度 · 重规划</small></div>
+        <div class="arch-box" style="background:#ede9fe; color:#5b21b6; border-color:#c4b5fd;">OperatorAgent<small>L0-L3 渐进感知 + Profile 推理</small></div>
+        <div class="arch-box" style="background:#ede9fe; color:#5b21b6; border-color:#c4b5fd;">InspectorAgent<small>运行时 UIA 探查 · Profile 生成</small></div>
+        <div class="arch-box" style="background:#ede9fe; color:#5b21b6; border-color:#c4b5fd;">VerifierAgent<small>多信号加权验证</small></div>
+      </div>
+    </div>
+    <div class="arch-arrow">▼</div>
+    <!-- 感知执行层 -->
+    <div class="arch-layer" style="border-color:#10b981;">
+      <div class="layer-label" style="color:#059669;">感知执行层（并行融合引擎）</div>
+      <div class="arch-boxes">
+        <div class="arch-box green">UIA Scanner<small>聚焦扫描 · 50ms</small></div>
+        <div class="arch-box green">Vision Filler<small>OmniParser 盲区补全 · ≤800ms</small></div>
+        <div class="arch-box green">ElementFusion<small>IoU 去重 · 融合输出</small></div>
+        <div class="arch-box green">SafetyGuard<small>dry_run / confirm / audit</small></div>
+        <div class="arch-box green">InputCtrl<small>键鼠 · 剪贴板通道</small></div>
+      </div>
+    </div>
+    <div class="arch-arrow">▼</div>
+    <!-- 知识管理层 -->
+    <div class="arch-layer" style="border-color:#f59e0b;">
+      <div class="layer-label" style="color:#d97706;">知识管理层</div>
+      <div class="arch-boxes">
+        <div class="arch-box amber">SoftwareProfile Store<small>软件画像库 · JSON 持久化</small></div>
+        <div class="arch-box amber">app_families 常识库<small>软件族识别 · 快捷键推断</small></div>
+        <div class="arch-box amber">ExperienceLearner<small>经验沉淀层 · 成功路径回写</small></div>
+        <div class="arch-box amber">CheckpointManager<small>状态快照 · 有限撤销</small></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="flow-box" style="margin-top:16px;">
+    <span style="font-weight:700; font-size:13px; color:var(--dark);">黄金链路：</span>
+    <div class="flow-step">目标识别</div><span class="flow-arrow">→</span>
+    <div class="flow-step">Profile 检查/探查</div><span class="flow-arrow">→</span>
+    <div class="flow-step">路径推理</div><span class="flow-arrow">→</span>
+    <div class="flow-step">安全检查</div><span class="flow-arrow">→</span>
+    <div class="flow-step">执行</div><span class="flow-arrow">→</span>
+    <div class="flow-step">多信号验证</div><span class="flow-arrow">→</span>
+    <div class="flow-step" style="background:#d1fae5; border-color:#6ee7b7; color:#065f46;">经验回写</div>
+  </div>
+  <div class="slide-footer">DeskPilot · GOAI Agent Infra 初赛方案</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 8 · 第三章分隔页
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-divider">
+  <div class="weight-badge">对应评分维度 · 25%</div>
+  <div class="ch-label">第三章</div>
+  <h2>多 Agent 协同设计</h2>
+  <p style="font-size:16px; color:var(--gray); margin-top:16px; max-width:700px;">
+    Agent 分工、任务拆解、上下文传递与状态流转、异常与冲突处理，以及高风险动作的安全边界。
+  </p>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 9 · 多 Agent 协同设计内容
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-content">
+  <div class="ch-label">第三章</div>
+  <h3>多 Agent 协同设计</h3>
+  <div class="hint">四 Agent 闭环：Manager(编排) → Operator(执行) → Inspector(探查) → Verifier(验证)，紧耦合感知-决策保留在单 Agent 内部</div>
+
+  <div class="agent-topo">
+    <div class="agent-card manager">
+      <div class="role-tag">编排器</div>
+      <h5>ManagerAgent</h5>
+      <p>接收用户任务 → LLM 分解为子任务 DAG → 检查 ProfileStore → 分配给 Worker Agent → 重规划</p>
+      <p style="margin-top:8px; font-size:11px;"><strong>AgentTeams 映射：</strong>Manager Agent → 全局管理者</p>
+    </div>
+    <div class="agent-card">
+      <div class="role-tag" style="background:#7c3aed;">操作执行</div>
+      <h5>OperatorAgent</h5>
+      <p>渐进感知 L0→L3 → Profile 路径推理 → 安全检查 → 执行 → 验证 → Checkpoint</p>
+      <p style="margin-top:8px; font-size:11px;"><strong>内部封装：</strong>L0-L3 完整闭环，无需外部感知</p>
+    </div>
+    <div class="agent-card">
+      <div class="role-tag" style="background:#059669;">软件探查</div>
+      <h5>InspectorAgent</h5>
+      <p>陌生软件时触发 → UIA 树展开扫描 → 菜单/快捷键/功能区提取 → 生成 SoftwareProfile</p>
+      <p style="margin-top:8px; font-size:11px;"><strong>零配置关键：</strong>completeness 评分(记事本0.93)</p>
+    </div>
+    <div class="agent-card">
+      <div class="role-tag" style="background:#d97706;">结果验证</div>
+      <h5>VerifierAgent</h5>
+      <p>多信号加权验证：像素0.2 + UIA变化0.3 + 预期元素0.4 + 错误弹窗0.1，缺失信号归一化</p>
+      <p style="margin-top:8px; font-size:11px;"><strong>弹窗检测：</strong>执行后主动检测模态弹窗</p>
+    </div>
+  </div>
+
+  <h4 style="font-size:15px; margin:16px 0 8px; color:var(--dark);">上下文传递与状态流转</h4>
+  <table>
+    <tr><th>流转环节</th><th>传递内容</th><th>机制</th></tr>
+    <tr><td>Manager → Operator</td><td>Task DAG + 目标软件 + 安全策略</td><td>AgentTeams Worker 消息</td></tr>
+    <tr><td>Operator 内部</td><td>Observation → Action → StepResult</td><td>LangGraph 状态机 + Checkpoint</td></tr>
+    <tr><td>Manager → Inspector</td><td>目标软件 hwnd / process_name</td><td>无 Profile 时自动触发</td></tr>
+    <tr><td>Inspector → Store</td><td>SoftwareProfile (JSON)</td><td>写入 ProfileStore 供全局消费</td></tr>
+    <tr><td>Operator → Verifier</td><td>before/after 截图 + 预期元素 + action</td><td>多信号加权判定</td></tr>
+    <tr><td>Verifier → Manager</td><td>VerificationResult (passed/confidence)</td><td>失败触发重规划或弹窗恢复</td></tr>
+  </table>
+
+  <div class="two-col" style="margin-top:16px;">
+    <div>
+      <h4 style="font-size:14px; color:var(--primary);">异常与冲突处理</h4>
+      <ul style="font-size:13px; padding-left:18px; color:var(--gray);">
+        <li>Profile 缺失 → InspectorAgent 自动探查 → 降级到常识库</li>
+        <li>路径失败 → DegradationStrategy 三档降级 → 语义键鼠兜底链</li>
+        <li>弹窗打断 → PopupDetector 检测 → DialogParser 提取 → 恢复重试</li>
+        <li>元素过期 → executor 二次定位（stale relocate max=1）→ 切视觉路径</li>
+      </ul>
+    </div>
+    <div>
+      <h4 style="font-size:14px; color:var(--primary);">安全边界</h4>
+      <ul style="font-size:13px; padding-left:18px; color:var(--gray);">
+        <li><strong>静态风险分级：</strong>LOW / MEDIUM / HIGH / CRITICAL 四级</li>
+        <li><strong>关键词黑名单：</strong>转账/删除/格式化等触发 HIGH</li>
+        <li><strong>confirm 模式：</strong>高风险操作需交互审批(120s 超时默认拒绝)</li>
+        <li><strong>JSONL 审计：</strong>全量记录 action/risk/approved_by/截图</li>
+      </ul>
+    </div>
+  </div>
+  <div class="slide-footer">DeskPilot · GOAI Agent Infra 初赛方案</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 10 · 第四章分隔页
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-divider">
+  <div class="weight-badge">对应评分维度 · 25%</div>
+  <div class="ch-label">第四章 · 本赛题必选项</div>
+  <h2>Skill 工程体系</h2>
+  <p style="font-size:16px; color:var(--gray); margin-top:16px; max-width:700px;">
+    Skill 清单与任务覆盖、单个 Skill 的规格、复用性、生命周期管理，以及对官方 Skills 的复用。
+  </p>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 11 · Skill 工程体系内容
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-content">
+  <div class="ch-label">第四章 · 本赛题必选项</div>
+  <h3>Skill 工程体系</h3>
+  <div class="hint">DeskPilot 以 AgentTeams Skill 为核心能力封装形态，同时提供 MCP Server（18 工具）和 CLI/SDK 入口</div>
+
+  <div class="two-col">
+    <div>
+      <h4 style="font-size:15px; color:var(--primary); margin-bottom:10px;">核心 Skill 清单</h4>
+      <div class="skill-grid">
+        <div class="skill-item">
+          <h5>deskpilot_execute</h5>
+          <p>执行桌面自动化任务（黄金链路全流程）</p>
+          <span class="tag">输入: task, target_app · 输出: TaskResult</span>
+        </div>
+        <div class="skill-item">
+          <h5>deskpilot_inspect</h5>
+          <p>探查陌生软件生成 SoftwareProfile</p>
+          <span class="tag">输入: app_name · 输出: SoftwareProfile</span>
+        </div>
+        <div class="skill-item">
+          <h5>deskpilot_dry_run</h5>
+          <p>只读预览模式，不执行任何操作</p>
+          <span class="tag">输入: task · 输出: DryRunResult</span>
+        </div>
+        <div class="skill-item">
+          <h5>deskpilot_observe / act</h5>
+          <p>host_reuse 模式：宿主代答 Observation/执行 Action</p>
+          <span class="tag">凭证不落本地 · 零 Key 模式</span>
+        </div>
+        <div class="skill-item">
+          <h5>deskpilot_export/import_profile</h5>
+          <p>Profile 导入导出，支持跨团队共享</p>
+          <span class="tag">JSON 格式 · 社区共享</span>
+        </div>
+        <div class="skill-item">
+          <h5>deskpilot_calibrate</h5>
+          <p>宿主视觉标定：截图回传宿主枚举元素</p>
+          <span class="tag">无需 OmniParser · source=vision</span>
+        </div>
+      </div>
+    </div>
+    <div>
+      <h4 style="font-size:15px; color:var(--primary); margin-bottom:10px;">Skill 规格说明</h4>
+      <table>
+        <tr><th>维度</th><th>说明</th></tr>
+        <tr><td>调用条件</td><td>目标窗口存在 + UIA 可达；无 Profile 时自动触发探查</td></tr>
+        <tr><td>依赖工具</td><td>UIA (uiautomation) + mss 截图 + LangGraph 状态机</td></tr>
+        <tr><td>失败处理</td><td>三档降级 → 语义键鼠兜底 → 弹窗恢复重试 → 有限撤销</td></tr>
+        <tr><td>安全边界</td><td>静态风险分级 + 关键词黑名单 + 可选 LLM 语义判定</td></tr>
+        <tr><td>复用价值</td><td>SoftwareProfile 可跨 Agent/跨场景复用；Skill 可被任意 AgentTeams Worker 调用</td></tr>
+        <tr><td>版本管理</td><td>Profile schema_version 兼容策略（minor 容忍/major 重探）</td></tr>
+      </table>
+
+      <h4 style="font-size:15px; color:var(--primary); margin:16px 0 8px;">MCP 工具集成（18 工具）</h4>
+      <div class="tag-row">
+        <span class="tag-pill">deskpilot_execute</span>
+        <span class="tag-pill">deskpilot_inspect</span>
+        <span class="tag-pill">deskpilot_dry_run</span>
+        <span class="tag-pill">deskpilot_observe</span>
+        <span class="tag-pill">deskpilot_act</span>
+        <span class="tag-pill">deskpilot_act_batch</span>
+        <span class="tag-pill">deskpilot_locate</span>
+        <span class="tag-pill">deskpilot_replay</span>
+        <span class="tag-pill green">deskpilot_list_profiles</span>
+        <span class="tag-pill green">deskpilot_export_profile</span>
+        <span class="tag-pill green">deskpilot_import_profile</span>
+        <span class="tag-pill green">deskpilot_sync_profile</span>
+        <span class="tag-pill amber">deskpilot_calibrate</span>
+        <span class="tag-pill amber">deskpilot_commit_calibration</span>
+        <span class="tag-pill amber">deskpilot_annotate</span>
+        <span class="tag-pill amber">deskpilot_publish_profile</span>
+        <span class="tag-pill">deskpilot_skill_export</span>
+        <span class="tag-pill">deskpilot_skill_list</span>
+      </div>
+      <p style="font-size:12px; color:var(--gray); margin-top:8px;">传输协议：stdio（优先）· 可被 Claude / GPT 等 AI 助手经 MCP 协议直接调用</p>
+    </div>
+  </div>
+  <div class="slide-footer">DeskPilot · GOAI Agent Infra 初赛方案</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 12 · 第五章分隔页
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-divider">
+  <div class="weight-badge">对应评分维度 · 20%</div>
+  <div class="ch-label">第五章</div>
+  <h2>工程落地、运行验证与安全可审计</h2>
+  <p style="font-size:16px; color:var(--gray); margin-top:16px; max-width:700px;">
+    可运行性、运行证据、可观测与检索链路、安全治理机制。
+  </p>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 13 · 工程落地内容
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-content">
+  <div class="ch-label">第五章</div>
+  <h3>工程落地、运行验证与安全可审计</h3>
+  <div class="hint">742 测试用例全绿 · 191 条契约签名零漂移 · Bench Mini 15/15 (100%) · A/B 对比完成 · MCP 18 工具实测</div>
+
+  <div class="metrics-row">
+    <div class="metric-card">
+      <div class="num">742</div>
+      <div class="label">测试用例（716 单测 + 26 集成）</div>
+    </div>
+    <div class="metric-card">
+      <div class="num">15/15</div>
+      <div class="label">Bench Mini 成功率 (100%)</div>
+    </div>
+    <div class="metric-card">
+      <div class="num">191</div>
+      <div class="label">契约签名零漂移</div>
+    </div>
+    <div class="metric-card">
+      <div class="num">18</div>
+      <div class="label">MCP 工具 stdio 实测</div>
+    </div>
+  </div>
+
+  <div class="two-col">
+    <div>
+      <h4 style="font-size:15px; color:var(--primary); margin-bottom:10px;">🔬 评测方案与运行证据</h4>
+      <table>
+        <tr><th>评测项</th><th>方案</th><th>结果</th></tr>
+        <tr><td>Bench Mini</td><td>15 任务 · 3 次/任务多数投票</td><td style="color:var(--accent2); font-weight:700;">15/15 (100%)</td></tr>
+        <tr><td>A/B 对比</td><td>有/无 Profile 双臂对照</td><td style="color:var(--accent2); font-weight:700;">Profile 加速 +13%</td></tr>
+        <tr><td>契约检查</td><td>191 条签名快照</td><td style="color:var(--accent2); font-weight:700;">零漂移</td></tr>
+        <tr><td>MCP 冒烟</td><td>18 工具注册 + stdio 实测</td><td style="color:var(--accent2); font-weight:700;">全部通过</td></tr>
+        <tr><td>代码风格</td><td>ruff check</td><td style="color:var(--accent2); font-weight:700;">零告警</td></tr>
+      </table>
+      <div class="callout" style="margin-top:10px;">
+        <strong>Bench Mini 三档任务：</strong>T1 Win32 原生(记事本) · T2 WPF/Electron(画图) · T3 陌生软件(探查后操作)
+      </div>
+    </div>
+    <div>
+      <h4 style="font-size:15px; color:var(--primary); margin-bottom:10px;">🛡️ 安全治理机制</h4>
+      <table>
+        <tr><th>层级</th><th>机制</th><th>说明</th></tr>
+        <tr><td>静态分级</td><td>RiskLevel 四级</td><td>LOW/MEDIUM/HIGH/CRITICAL</td></tr>
+        <tr><td>关键词黑名单</td><td>正则匹配</td><td>转账/删除/格式化等</td></tr>
+        <tr><td>语义风险</td><td>可选 LLM 判定</td><td>仅歧义动作调用</td></tr>
+        <tr><td>审批机制</td><td>confirm 模式</td><td>高风险需交互确认(120s)</td></tr>
+        <tr><td>审计日志</td><td>JSONL 全量</td><td>action/risk/approved_by/截图</td></tr>
+        <tr><td>只读模式</td><td>dry_run</td><td>预览不执行</td></tr>
+      </table>
+      <div class="callout" style="margin-top:10px; background:#f0fdf4; border-color:#86efac;">
+        <strong style="color:#065f46;">实战验证：</strong>安全护栏经 PTrade 金融交易场景验证——dry_run 模式下成功拦截所有高风险操作，审计日志完整记录。
+      </div>
+    </div>
+  </div>
+
+  <h4 style="font-size:15px; color:var(--primary); margin:16px 0 8px;">🔭 可观测链路</h4>
+  <div class="tag-row">
+    <span class="tag-pill">JSONL 审计日志（全量 action 记录）</span>
+    <span class="tag-pill">Checkpoint 状态快照（截图+UIA摘要+剪贴板+窗口列表）</span>
+    <span class="tag-pill">LangGraph 状态机 Trace（每步 state transition）</span>
+    <span class="tag-pill green">Bench Mini 评测报告（任务级成功率/耗时/加速比）</span>
+    <span class="tag-pill green">A/B 对比报告（Profile 增益量化）</span>
+  </div>
+  <div class="slide-footer">DeskPilot · GOAI Agent Infra 初赛方案</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 14 · 第六章分隔页
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-divider">
+  <div class="weight-badge">对应评分维度 · 5%</div>
+  <div class="ch-label">第六章</div>
+  <h2>开放 / 开源计划</h2>
+  <p style="font-size:16px; color:var(--gray); margin-top:16px; max-width:700px;">
+    可复用成果、接口契约与文档示例，以及开源协议与第三方依赖。
+  </p>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 15 · 开放/开源计划内容
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-content">
+  <div class="ch-label">第六章</div>
+  <h3>开放 / 开源计划</h3>
+  <div class="hint">Apache 2.0 主协议 · 完整文档体系 · MCP 标准协议 · SoftwareProfile 社区共享</div>
+
+  <div class="two-col">
+    <div>
+      <h4 style="font-size:15px; color:var(--primary); margin-bottom:10px;">📜 开源协议与合规</h4>
+      <table>
+        <tr><th>项目</th><th>说明</th></tr>
+        <tr><td>主协议</td><td><strong>Apache 2.0</strong>（专利保护 + 依赖全兼容）</td></tr>
+        <tr><td>唯一例外</td><td>OmniParser icon_detect 权重 AGPL-3.0（独立分发，见 NOTICE.md）</td></tr>
+        <tr><td>代码依赖</td><td>全部 MIT / BSD / Apache-2.0 / PSF，无传染风险</td></tr>
+        <tr><td>模型权重</td><td>不包含在仓库中，用户自行从 HuggingFace 下载</td></tr>
+        <tr><td>商业 API</td><td>LLM 采用 host_reuse 零 Key 模式（凭证不落本地）</td></tr>
+        <tr><td>闭源模型</td><td>仅 L3 语义理解可选用；可完全替换为本地 LLM</td></tr>
+      </table>
+    </div>
+    <div>
+      <h4 style="font-size:15px; color:var(--primary); margin-bottom:10px;">🔧 可复用成果</h4>
+      <table>
+        <tr><th>成果</th><th>复用方式</th></tr>
+        <tr><td>SoftwareProfile</td><td>JSON 格式导入导出 · 社区共享计划</td></tr>
+        <tr><td>MCP Server (18 工具)</td><td>标准 MCP 协议 · stdio 传输 · 任意 AI 助手可调用</td></tr>
+        <tr><td>AgentTeams Skill</td><td>Skill 形态封装 · 可被 AgentTeams Worker 直接加载</td></tr>
+        <tr><td>接口契约</td><td>191 条签名快照 · Pydantic 数据模型 · 完整类型标注</td></tr>
+        <tr><td>评测基准</td><td>Bench Mini 15 任务 · A/B 对比脚本 · 自动化判定</td></tr>
+        <tr><td>设计文档</td><td>13 篇子设计文档 · 架构/感知/安全/评测全覆盖</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <h4 style="font-size:15px; color:var(--primary); margin:16px 0 8px;">🌐 第三方依赖披露</h4>
+  <div class="tag-row">
+    <span class="tag-pill">Python 3.11+ (PSF)</span>
+    <span class="tag-pill">uiautomation (Apache-2.0)</span>
+    <span class="tag-pill">LangGraph 1.0.x (MIT)</span>
+    <span class="tag-pill">mcp PyPI (MIT)</span>
+    <span class="tag-pill">mss + PrintWindow (MIT)</span>
+    <span class="tag-pill">pyautogui (BSD-3)</span>
+    <span class="tag-pill">typer + rich (MIT)</span>
+    <span class="tag-pill amber">OmniParser V2 权重 (AGPL-3.0 独立分发)</span>
+    <span class="tag-pill green">AgentTeams / HiClaw (开源框架)</span>
+  </div>
+  <div class="slide-footer">DeskPilot · GOAI Agent Infra 初赛方案</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 16 · 第七章分隔页
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-divider">
+  <div class="ch-label">第七章 · 对应「当前进展」与整体可行性</div>
+  <h2>落地计划与进展</h2>
+  <p style="font-size:16px; color:var(--gray); margin-top:16px; max-width:700px;">
+    当前进展、里程碑与落地计划，以及风险控制。
+  </p>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 17 · 落地计划与进展内容
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-content">
+  <div class="ch-label">第七章 · 对应「当前进展」与整体可行性</div>
+  <h3>落地计划与进展</h3>
+  <div class="hint">已完成核心闭环 + 全量测试 + 评测实测；后续聚焦 LLM 配置补齐 + Demo 视频 + 复赛材料</div>
+
+  <div class="two-col">
+    <div>
+      <h4 style="font-size:15px; color:var(--accent2); margin-bottom:12px;">✅ 已完成里程碑</h4>
+      <div class="timeline">
+        <div class="timeline-item done">
+          <div class="time">Day 5 · M1</div>
+          <div class="desc">核心感知闭环 — 记事本输入 Hello DeskPilot 端到端</div>
+        </div>
+        <div class="timeline-item done">
+          <div class="time">Day 7 · M2</div>
+          <div class="desc">InspectorAgent Demo — 探查记事本 33 菜单/23 快捷键/completeness 0.93</div>
+        </div>
+        <div class="timeline-item done">
+          <div class="time">Day 11 · M3</div>
+          <div class="desc">MCP Server + Skill 实现 + 单测覆盖；画图陌生软件适配验证</div>
+        </div>
+        <div class="timeline-item done">
+          <div class="time">Day 12 · M4</div>
+          <div class="desc">Bench Mini 15/15 (100%) + A/B 对比完成 + 742 测试全绿</div>
+        </div>
+        <div class="timeline-item done">
+          <div class="time">Day 13 · G12</div>
+          <div class="desc">通道化改造：软件族识别 + 常识快捷键库 + Alt 助记符链 + 剪贴板通道</div>
+        </div>
+        <div class="timeline-item done">
+          <div class="time">Day 14 · G13</div>
+          <div class="desc">经验沉淀层：成功路径回写 + 宿主视觉标定通道 + 15 用例</div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <h4 style="font-size:15px; color:var(--primary); margin-bottom:12px;">📋 后续落地计划</h4>
+      <div class="timeline">
+        <div class="timeline-item">
+          <div class="time">8/16 · P0</div>
+          <div class="desc">初赛提交：方案 PPT + 作品简介 + 代码包</div>
+        </div>
+        <div class="timeline-item">
+          <div class="time">8/25 · P1</div>
+          <div class="desc">配置 LLM Key → 补判别性任务重跑 A/B → 录制 Demo 视频</div>
+        </div>
+        <div class="timeline-item">
+          <div class="time">9/3 · P2</div>
+          <div class="desc">复赛提交：更新方案 + 可运行代码包 + Demo 视频</div>
+        </div>
+        <div class="timeline-item">
+          <div class="time">9/22 · P3</div>
+          <div class="desc">决赛：线下路演 PPT + 现场 Demo + 答辩</div>
+        </div>
+      </div>
+
+      <h4 style="font-size:15px; color:var(--primary); margin:16px 0 8px;">⚠️ 风险控制</h4>
+      <table>
+        <tr><th>风险</th><th>等级</th><th>缓解措施</th></tr>
+        <tr><td>LLM 未配置</td><td style="color:#f59e0b;">中</td><td>L3 降级为规则决策；host_reuse 零 Key 模式</td></tr>
+        <tr><td>OmniParser 未启用</td><td style="color:#64748b;">低</td><td>L2 跳过，L0/L1 不受影响</td></tr>
+        <tr><td>Win11 另存为弹层</td><td style="color:#64748b;">低</td><td>已文档化，集成测试降级验证</td></tr>
+        <tr><td>跨应用焦点切换</td><td style="color:#f59e0b;">中</td><td>WindowManager.ensure_focus + Alt 技巧</td></tr>
+      </table>
+    </div>
+  </div>
+  <div class="slide-footer">DeskPilot · GOAI Agent Infra 初赛方案</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 18 · 第八章分隔页
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-divider">
+  <div class="ch-label">第八章</div>
+  <h2>团队介绍</h2>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     SLIDE 19 · 团队介绍内容
+     ═══════════════════════════════════════════════════════════════ -->
+<div class="slide slide-content">
+  <div class="ch-label">第八章</div>
+  <h3>团队介绍</h3>
+  <div class="hint">可从成员背景、团队分工、团队成果等方面介绍</div>
+
+  <div class="callout" style="text-align:center; font-size:16px; padding:40px;">
+    <strong>[ 团队信息待填写 ]</strong><br><br>
+    <span style="color:var(--gray); font-size:14px;">
+      1. 成员背景：学校/公司、岗位/专业、核心技能<br>
+      2. 团队分工：每位核心成员的角色<br>
+      3. 团队成果：过往项目经历/获奖经历/作品合集链接
+    </span>
+  </div>
+
+  <!-- 竞品对比矩阵作为补充附录 -->
+  <h4 style="font-size:15px; color:var(--primary); margin:24px 0 10px;">附录：竞品对比矩阵</h4>
+  <table class="compare-table">
+    <tr>
+      <th>能力维度</th>
+      <th>UFO³</th>
+      <th>Agent-S2</th>
+      <th>Cua</th>
+      <th>UI-TARS</th>
+      <th class="ours">DeskPilot</th>
+    </tr>
+    <tr>
+      <td>UIA 结构化操作</td>
+      <td class="check">✅✅✅</td>
+      <td class="check">✅✅</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="check ours">✅✅✅</td>
+    </tr>
+    <tr>
+      <td>非 UIA 兜底通道</td>
+      <td class="check">✅✅</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="check ours">✅✅</td>
+    </tr>
+    <tr>
+      <td>并行感知融合</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="check ours">✅✅✅</td>
+    </tr>
+    <tr>
+      <td>结构化软件画像（零配置）</td>
+      <td class="cross">❌(需app.yaml)</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="check ours">✅✅✅</td>
+    </tr>
+    <tr>
+      <td>安全护栏</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="check ours">✅✅✅</td>
+    </tr>
+    <tr>
+      <td>Checkpoint 状态记录</td>
+      <td class="check">✅</td>
+      <td class="check">✅</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="check ours">✅✅✅</td>
+    </tr>
+    <tr>
+      <td>离线/可本地化</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="cross">❌</td>
+      <td class="check">✅(需GPU)</td>
+      <td class="check ours">✅</td>
+    </tr>
+  </table>
+  <div class="slide-footer">DeskPilot · GOAI Agent Infra 初赛方案</div>
+</div>
+
+</body>
+</html>

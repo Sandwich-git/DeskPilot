@@ -1,0 +1,66 @@
+# deskpilot-profiles 仓库 PR 校验工作流模板
+# 复制此文件到 deskpilot-profiles 仓库的 .github/workflows/validate.yml
+# docs/18 §3.2
+name: Profile Validation
+on: [pull_request]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install DeskPilot
+        run: pip install deskpilot
+
+      - name: Schema Validation
+        # 每个新增/修改的 JSON 文件必须通过 pydantic 模型校验
+        run: |
+          for f in $(git diff --name-only origin/main | grep 'profiles/.*\.json$'); do
+            echo "Validating $f..."
+            python -c "from deskpilot.profile.models import SoftwareProfile; SoftwareProfile.model_validate_json(open('$f').read())" || exit 1
+          done
+
+      - name: Privacy Scan
+        # 检查是否包含绝对路径、用户名等敏感信息
+        run: |
+          CHANGED=$(git diff --name-only origin/main | grep 'profiles/.*\.json$' | head -1)
+          if [ -n "$CHANGED" ]; then
+            python -m pip install requests  # ensure deps
+            curl -sO https://raw.githubusercontent.com/deskpilot/deskpilot/main/scripts/privacy_scan.py
+            python privacy_scan.py profiles/ --strict
+          fi
+
+      - name: Security Scan
+        # 检查是否包含高危快捷键动作
+        run: |
+          CHANGED=$(git diff --name-only origin/main | grep 'profiles/.*\.json$' | head -1)
+          if [ -n "$CHANGED" ]; then
+            curl -sO https://raw.githubusercontent.com/deskpilot/deskpilot/main/scripts/security_scan.py
+            python security_scan.py profiles/ --strict
+          fi
+
+      - name: Smoke Test
+        # 基础完整性检查
+        run: |
+          CHANGED=$(git diff --name-only origin/main | grep 'profiles/.*\.json$' | head -1)
+          if [ -n "$CHANGED" ]; then
+            curl -sO https://raw.githubusercontent.com/deskpilot/deskpilot/main/scripts/smoke_test.py
+            python smoke_test.py profiles/ --strict
+          fi
+
+      - name: Duplicate Check
+        # 检查是否与已有 Profile 高度重复
+        run: |
+          CHANGED=$(git diff --name-only origin/main | grep 'profiles/.*\.json$' | head -1)
+          if [ -n "$CHANGED" ] && [ -f manifest.json ]; then
+            curl -sO https://raw.githubusercontent.com/deskpilot/deskpilot/main/scripts/duplicate_check.py
+            python duplicate_check.py profiles/ manifest.json
+          fi

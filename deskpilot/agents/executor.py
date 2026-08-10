@@ -429,6 +429,22 @@ class ActionExecutor:
             if recomputed is not None:
                 cx, cy = recomputed
                 method = "click_xy_offset_from"
+            else:
+                # v1.5.2: offset_from 双轴均失败 → 尝试 ratio_xy 降级
+                ratio_xy = action.params.get("ratio_xy")
+                if ratio_xy and isinstance(ratio_xy, (list, tuple)) and len(ratio_xy) == 2:
+                    try:
+                        import win32gui
+                        client = win32gui.GetClientRect(hwnd)
+                        cal_size = (client[2], client[3])
+                        if cal_size[0] > 0 and cal_size[1] > 0:
+                            from deskpilot.perception.coord_mapper import from_ratio
+                            cx, cy = from_ratio((ratio_xy[0], ratio_xy[1]), cal_size)
+                            method = "click_xy_ratio_fallback"
+                            logger.warning("offset_from 全失败，降级 ratio_xy: (%d, %d)",
+                                           cx, cy)
+                    except Exception as e:
+                        logger.debug("ratio_xy 降级失败（沿用原坐标）: %s", e)
 
         # v1.3 锚点前置校验（P-07）：签名失配时 relocate 修正坐标，
         # 替代"点空后宿主手工像素取证"；校验失败静默沿用原坐标
@@ -437,8 +453,10 @@ class ActionExecutor:
             signature = action.params.get("anchor_signature")
             anchor_bbox = action.params.get("anchor_bbox")
             if signature and anchor_bbox and settings.relocator_enabled:
+                cal_dpi = action.params.get("cal_dpi", 0)
                 shifted = self._relocate_anchor_xy(hwnd, cx, cy,
-                                                   tuple(anchor_bbox), list(signature))
+                                                   tuple(anchor_bbox), list(signature),
+                                                   cal_dpi=cal_dpi)
                 if shifted is not None:
                     cx, cy = shifted
                     method = "click_xy_relocated"
@@ -469,20 +487,37 @@ class ActionExecutor:
             f"CLICK_XY 效果验证 {retries + 1} 次均未通过: {action.target}")
 
     def _relocate_anchor_xy(self, hwnd: int, cx: int, cy: int,
-                            bbox: tuple, signature: list
+                            bbox: tuple, signature: list,
+                            cal_dpi: int = 0
                             ) -> Optional[tuple[int, int]]:
-        """锚点漂移重定位：返回修正后点击中心；无漂移/失败返回 None"""
+        """锚点漂移重定位：返回修正后点击中心；无漂移/失败返回 None
+
+        v1.8：支持 DPI 感知 relocate（cal_dpi > 0 时启用）
+        """
         try:
-            from deskpilot.perception.relocator import relocate_anchor
+            from deskpilot.perception.relocator import relocate_anchor_dpi_aware
             from deskpilot.perception.screenshot import ScreenCapture
 
             png = ScreenCapture().capture_client(hwnd)
-            new_bbox = relocate_anchor(png, bbox, signature)
+            # 获取运行时 DPI
+            current_dpi = 96
+            try:
+                from deskpilot.perception.coord_mapper import get_system_dpi
+                current_dpi = get_system_dpi()
+            except Exception:
+                pass
+            # cal_dpi 为 0 时退化为标准 relocate（DPI 视为相同）
+            effective_cal_dpi = cal_dpi if cal_dpi > 0 else current_dpi
+            new_bbox = relocate_anchor_dpi_aware(
+                png, bbox, signature,
+                cal_dpi=effective_cal_dpi,
+                current_dpi=current_dpi)
             if new_bbox is None:
                 return None
             nx, ny, nw, nh = new_bbox
-            logger.info("锚点漂移修正: (%d,%d)→(%d,%d)", cx, cy,
-                        nx + nw // 2, ny + nh // 2)
+            logger.info("锚点漂移修正: (%d,%d)→(%d,%d) [cal_dpi=%d cur_dpi=%d]",
+                        cx, cy, nx + nw // 2, ny + nh // 2,
+                        effective_cal_dpi, current_dpi)
             return (nx + nw // 2, ny + nh // 2)
         except Exception as e:
             logger.debug("锚点前置校验异常（沿用原坐标）: %s", e)
@@ -492,9 +527,12 @@ class ActionExecutor:
                                          offset_from: dict,
                                          offset_refs: dict
                                          ) -> Optional[tuple[int, int]]:
-        """v1.5.1 X/Y 轴分离 offset_from 运行时解析。
+        """v1.5.2 X/Y 轴分离 offset_from 运行时解析（per-axis 降级）。
 
-        对每个轴的参照锚点执行 relocate，然后用偏移量计算目标坐标。
+        对每个轴的参照锚点独立执行 relocate，单轴失败时使用参照 bbox 原始中心 + 偏移
+        作为降级坐标（优于绝对坐标，因为参照锚点即使签名失配，位置通常变化不大）。
+        双轴均失败时返回 None，交由调用方进一步降级到 ratio_xy。
+
         新格式: offset_from = {"x": {"ref": "A", "dx": 100}, "y": {"ref": "B", "dy": 200}}
                 offset_refs = {"x": {"bbox": [...], "signature": [...]}, "y": {...}}
         旧格式: offset_from = {"ref": "A", "dx": 100, "dy": 200}
@@ -519,10 +557,15 @@ class ActionExecutor:
                 x_sig = x_ref.get("signature")
                 if not x_bbox or len(x_bbox) != 4:
                     return None
+                # 降级值：参照 bbox 原始中心 + dx（即使 relocate 失败也可用）
+                x_fallback = x_bbox[0] + x_bbox[2] // 2 + dx
                 x_new = relocate_anchor(png, x_bbox, x_sig) if x_sig else None
-                if x_new is None:
-                    return None
-                cx = x_new[0] + x_new[2] // 2 + dx
+                if x_new is not None:
+                    cx = x_new[0] + x_new[2] // 2 + dx
+                    x_ok = True
+                else:
+                    cx = x_fallback
+                    x_ok = False
 
                 # Y 轴：relocate 参照锚点 → 取 Y 中心 + dy
                 y_ref = offset_refs.get("y", {})
@@ -530,13 +573,23 @@ class ActionExecutor:
                 y_sig = y_ref.get("signature")
                 if not y_bbox or len(y_bbox) != 4:
                     return None
+                y_fallback = y_bbox[1] + y_bbox[3] // 2 + dy
                 y_new = relocate_anchor(png, y_bbox, y_sig) if y_sig else None
-                if y_new is None:
-                    return None
-                cy = y_new[1] + y_new[3] // 2 + dy
+                if y_new is not None:
+                    cy = y_new[1] + y_new[3] // 2 + dy
+                    y_ok = True
+                else:
+                    cy = y_fallback
+                    y_ok = False
 
-                logger.info("offset_from(X/Y分离) 重算: (%d, %d) [dx=%d, dy=%d]",
-                            cx, cy, dx, dy)
+                if x_ok and y_ok:
+                    logger.info("offset_from(X/Y分离) 重算: (%d, %d) [dx=%d, dy=%d]",
+                                cx, cy, dx, dy)
+                elif x_ok or y_ok:
+                    logger.warning("offset_from 部分降级: x_ok=%s y_ok=%s, "
+                                   "fallback=(%d, %d)", x_ok, y_ok, cx, cy)
+                else:
+                    return None  # 双轴均失败，交由调用方降级到 ratio_xy
                 return (cx, cy)
 
             # 旧格式：统一参照锚点

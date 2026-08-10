@@ -4,7 +4,7 @@
 > **上游**：感知层（→[01_感知层设计](./01_感知层设计.md)）、InspectorAgent（→[03_Agent编排与协作](./03_Agent编排与协作.md)）  
 > **下游**：Agent 编排层（→[03_Agent编排与协作](./03_Agent编排与协作.md)）、安全与审计（→[04_安全与审计](./04_安全与审计.md)）  
 > **关联演进**：schema v1.2 与探测修复批次（→[16_探测修复批次与v1.2演进](./16_探测修复批次与v1.2演进.md)）、分片存储与语义检索（→[14_SoftwareProfile_v2分片存储与语义检索设计](./14_SoftwareProfile_v2分片存储与语义检索设计.md)）、网络共享 L3 层（→[15_SoftwareProfile网络共享设计](./15_SoftwareProfile网络共享设计.md)）  
-> **版本**：v1.1 | 2026-08-06（正文 §9 存储口径以代码为准：L3 已实现模拟注册表；schema 演进见 docs/16）
+> **版本**：v1.3 | 2026-08-08（同步代码实现）
 
 ---
 
@@ -739,11 +739,11 @@ class Check(BaseModel):
     weight: float = 1.0
 
 class VerificationResult(BaseModel):
-    """验证结果"""
-    passed: bool
-    confidence: float
-    checks: list[Check]
-    failure_reason: Optional[str]
+    """验证结果（docs/02 ResultVerifier 输出；信号缺失归一化见 C11）"""
+    passed: Optional[bool]                       # None = 信号全缺失，待复核
+    confidence: float = 0.0
+    checks: list[dict[str, Any]] = Field(default_factory=list)
+    failure_reason: Optional[str] = None
 ```
 
 ### 3.3 失败重试与备选路径切换
@@ -1043,8 +1043,9 @@ graph TB
 
 ```json
 {
-  "schema_version": "1.0",
+  "schema_version": "1.3",
   "app_name": "Notepad",
+  "process_name": "notepad.exe",
   "window_class": "ApplicationFrameWindow",
   "title_pattern": "* - 记事本",
   "launch_method": {

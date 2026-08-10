@@ -42,3 +42,9 @@ venv/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# ===== Firecrawl 临时数据 =====
+.firecrawl/
+
+# ===== 临时 Markdown 文件 =====
+tmp_*.md

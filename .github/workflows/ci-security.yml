@@ -1,0 +1,41 @@
+# CI - 安全扫描
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # 每周一 08:00 UTC 定期扫描
+    - cron: "0 8 * * 1"
+
+jobs:
+  gitleaks:
+    name: Secret Scanning (Gitleaks)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 全量历史扫描
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  dependency-review:
+    name: Dependency Review
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependency Review
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+          # 允许 Apache-2.0, MIT, BSD, ISC, HPND, PSF 等宽松协议
+          allow-licenses: Apache-2.0,MIT,BSD-2-Clause,BSD-3-Clause,ISC,HPND,PSF-2.0,Python-2.0

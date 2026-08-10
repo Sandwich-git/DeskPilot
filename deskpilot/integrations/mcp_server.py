@@ -62,13 +62,27 @@ class DeskPilotMCPServer:
             return self._format_result(result)
 
         @mcp.tool()
-        async def deskpilot_inspect(app_name: str, deep: bool = False) -> str:
+        async def deskpilot_inspect(app_name: str, deep: bool = False,
+                                    enhanced: bool = False) -> str:
             """探查陌生软件生成 SoftwareProfile。app_name=软件名称/进程名/标题关键词。
-            deep=True：受控多页探查（逐标签页选中+扫描，产出 page_snapshots，
-            需配置 deep_inspect_enabled）。v1.3：低覆盖时自动附标定截图载荷。"""
+            deep=True：受控多页探查（逐标签页选中+扫描，产出 page_snapshots）。
+            enhanced=True：v1.6 全量增强探查（滚动/右键/对话框/多状态/辅助窗口）。
+            v1.3：低覆盖时自动附标定截图载荷。"""
             import asyncio
             import base64
             import json as _json
+
+            # deep 模式自动开启 v1.6 增强探查（绕过 lru_cache 配置缓存）
+            if deep:
+                from deskpilot.config import get_settings
+                settings = get_settings()
+                settings.deep_inspect_enabled = True
+                settings.scroll_explore_enabled = True
+                settings.context_menu_explore_enabled = True
+                settings.dialog_explore_enabled = True
+                settings.multi_state_inspect_enabled = True
+                settings.auxiliary_window_inspect_enabled = True
+                settings.uia_max_elements = max(settings.uia_max_elements, 500)
 
             try:
                 profile = await skill.inspect_app(app_name, deep=deep)
@@ -189,19 +203,38 @@ class DeskPilotMCPServer:
             return f"[OK] 已标注 {hit} 个元素（未命中 {len(annotations) - hit} 条）"
 
         @mcp.tool()
-        async def deskpilot_publish_profile(app_name: str) -> str:
-            """发布本地 Profile 到社区注册表（docs/15 网络共享；发布前自动隐私
-            脱敏，本地经验不外流）。其他实例本地未命中时可从注册表下载复用。"""
-            from deskpilot.profile.registry import LocalDirRegistry
+        async def deskpilot_publish_profile(
+            app_name: str,
+            community: bool = False,
+    ) -> str:
+            """发布本地 Profile 到注册表（docs/15 + docs/18 多后端；发布前自动隐私
+            脱敏，本地经验不外流）。community=True 时发布到社区注册表（GitHub PR 流程）。
+            """
+            from deskpilot.profile.registry import get_registry_backend
             from deskpilot.profile.store import SoftwareProfileStore
 
             store = SoftwareProfileStore()
             profile = await store.get_by_app_name(app_name)
             if profile is None:
                 return f"[FAIL] 无 {app_name} 的 Profile（先 deskpilot_inspect）"
-            entry = await LocalDirRegistry().publish(profile)
-            return (f"[OK] 已发布 {entry.app_name} rev={entry.profile_revision}"
-                    f"（sha256={entry.sha256[:12]}... completeness={entry.completeness:.2f}）")
+            if community:
+                from deskpilot.config import get_settings
+                settings = get_settings()
+                original = settings.registry_backend
+                settings.registry_backend = "github"
+            try:
+                registry = get_registry_backend()
+                entry = await registry.publish(profile)
+                result = (f"[OK] 已发布 {entry.app_name} rev={entry.profile_revision}"
+                          f"（sha256={entry.sha256[:12]}... completeness={entry.completeness:.2f}"
+                          f" backend={type(registry).__name__}）")
+                if community:
+                    repo = get_settings().registry_github_repo
+                    result += f"\n请提交 PR 到 https://github.com/{repo}"
+                return result
+            finally:
+                if community:
+                    settings.registry_backend = original
 
         # ── 宿主代答通道（host_reuse 默认，docs/05 §6.3）──
 
@@ -618,6 +651,16 @@ class DeskPilotMCPServer:
             if not window_size or window_size == (0, 0):
                 return "[FAIL] 无法确定客户区尺寸（请先运行应用并 deskpilot_calibrate）"
             learner = ExperienceLearner()
+            # v1.5.2: 传递探查预选参照锚点给标定阶段
+            ref_names = set(profile.ref_anchor_names) if profile.ref_anchor_names else set()
+            if ref_names:
+                ref_dicts = []
+                for el in profile.interactive_elements:
+                    if el.name in ref_names and el.is_ref_anchor:
+                        x, y, w, h = el.bounding_rect
+                        ref_dicts.append({"name": el.name, "bbox": (x, y, w, h)})
+                if ref_dicts:
+                    learner.set_ref_anchor_candidates(ref_dicts)
             # v1.3 闭环校验（P-06）：传入当次截图做区域存在性检查+签名采集
             commit_result = learner.commit_vision_elements(
                 elements, window_size, dpi, screenshot_png=shot_png)
@@ -625,6 +668,44 @@ class DeskPilotMCPServer:
                 return f"[FAIL] 无有效元素: {json.dumps(commit_result['skipped'], ensure_ascii=False)}"
             await learner.flush(profile, manager.profile_store)
             return json.dumps({"ok": True, **commit_result}, ensure_ascii=False)
+
+        # ── M7 生态打通（docs/18 §7.2）──────────────────────
+
+        @mcp.tool()
+        async def deskpilot_skill_export(
+            app_name: str,
+            output_path: str = "",
+        ) -> str:
+            """导出 Profile 为 SKILL.md 格式（AgentTeams 兼容，docs/18 §7.2 M7）。
+            app_name=目标软件名；output_path 缺省导出到 ~/.deskpilot/skills/。"""
+            from deskpilot.profile.skill_export import profile_to_skill_file
+            from deskpilot.profile.store import SoftwareProfileStore
+
+            store = SoftwareProfileStore()
+            profile = await store.get_by_app_name(app_name)
+            if profile is None:
+                return f"[FAIL] 无 {app_name} 的 Profile（先 deskpilot_inspect）"
+            path = profile_to_skill_file(profile, output_dir=output_path)
+            return f"[OK] SKILL.md 已导出: {path}"
+
+        @mcp.tool()
+        async def deskpilot_skill_list() -> str:
+            """列出所有可导出为 SKILL.md 的 Profile（docs/18 §7.2 M7）"""
+            from deskpilot.profile.skill_export import list_skill_exports
+            from deskpilot.profile.store import SoftwareProfileStore
+
+            profiles = await SoftwareProfileStore().list_all()
+            if not profiles:
+                return "[INFO] 无可用 Profile"
+            exports = list_skill_exports(profiles)
+            lines = [f"{e['app_name']} | proc={e['process_name']}"
+                     f" | completeness={e['completeness']:.2f}"
+                     f" | 快捷键={e['shortcut_count']}"
+                     f" | 菜单={e['menu_count']}"
+                     f" | 元素={e['element_count']}"
+                     + (" | 有经验路径" if e['has_task_paths'] else "")
+                     for e in exports]
+            return "\n".join(lines)
 
         self._mcp = mcp
         return mcp
@@ -793,4 +874,33 @@ class DeskPilotMCPServer:
         paths = getattr(profile, "task_paths", [])
         if paths:
             text += f"\n经验路径: {len(paths)} 条（{', '.join(p.intent for p in paths[:5])}）"
+        # v1.5.2 参照锚点预选信息
+        ref_names = getattr(profile, "ref_anchor_names", [])
+        if ref_names:
+            s1 = s2 = 0
+            for el in profile.interactive_elements:
+                if getattr(el, "is_ref_anchor", False):
+                    if getattr(el, "ref_stability", "") == "S1":
+                        s1 += 1
+                    else:
+                        s2 += 1
+            text += f"\n参照锚点: {len(ref_names)} 个（S1: {s1}, S2: {s2}）"
+        # v1.6 增强探查结果
+        enhanced_parts = []
+        if getattr(profile, "scroll_explored", False):
+            enhanced_parts.append("滚动✓")
+        if getattr(profile, "context_menu_explored", False):
+            ctx_count = len(getattr(profile, "context_menus", []))
+            enhanced_parts.append(f"右键菜单✓({ctx_count}项)")
+        if getattr(profile, "dialog_explored", False):
+            dlg_count = len(getattr(profile, "dialog_elements", []))
+            enhanced_parts.append(f"对话框✓({dlg_count}项)")
+        if getattr(profile, "auxiliary_inspected", False):
+            enhanced_parts.append("辅助窗口✓")
+        if enhanced_parts:
+            text += f"\n增强探查: {' | '.join(enhanced_parts)}"
+        variants = getattr(profile, "state_variants", [])
+        if variants:
+            text += f"\n状态变体: {len(variants)} 个" \
+                    f"（{', '.join(v.state_name for v in variants[:5])}）"
         return text

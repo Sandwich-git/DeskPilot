@@ -1,0 +1,104 @@
+name: 应用兼容性报告
+description: 报告 DeskPilot 在特定应用上的执行情况和兼容性问题
+title: "[Compat] "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢你的兼容性报告！这些信息帮助我们改进 DeskPilot 对不同应用的支持。
+        请在运行 `deskpilot run` 或 `deskpilot inspect` 后提交此报告。
+
+  - type: input
+    id: app-name
+    attributes:
+      label: 应用名称与版本
+      placeholder: 如：PTrade 量化交易终端 V7.2
+    validations:
+      required: true
+
+  - type: dropdown
+    id: app-type
+    attributes:
+      label: 应用技术类型
+      description: 如果不确定，选择「不确定」即可
+      options:
+        - Win32 原生（MFC / WinForm / VB6）
+        - WPF
+        - Qt / 自绘 UI
+        - Electron
+        - Java（Swing / JavaFX / SWT）
+        - 浏览器（Chrome / Edge）
+        - UWP / WinUI 3
+        - 不确定
+    validations:
+      required: true
+
+  - type: input
+    id: os-version
+    attributes:
+      label: 操作系统
+      placeholder: 如：Windows 11 23H2
+    validations:
+      required: true
+
+  - type: textarea
+    id: task
+    attributes:
+      label: 任务描述
+      description: 你尝试让 DeskPilot 完成什么任务
+      placeholder: |
+        例如：「在 PTrade 中打开策略编辑器，输入一段 Python 代码，然后点击运行」
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: 执行结果
+      options:
+        - 完全成功
+        - 部分成功（部分步骤失败）
+        - 完全失败
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: 详细情况
+      description: |
+        请描述具体执行情况：
+        - 探查（inspect）是否成功？发现了多少元素？
+        - 哪些步骤成功，哪些失败？
+        - 失败步骤的错误信息
+        - 是否触发了弹窗检测？
+    validations:
+      required: true
+
+  - type: dropdown
+    id: perception-level
+    attributes:
+      label: 使用的感知层级
+      options:
+        - L0（纯截图）
+        - L1（UIA 融合）
+        - L2（OmniParser 增强）
+    validations:
+      required: true
+
+  - type: textarea
+    id: uia-info
+    attributes:
+      label: UIA 元素可达性（可选）
+      description: |
+        如果你了解 UIA 技术，请描述目标控件的可达性：
+        - 关键控件是否可通过 UIA 定位？
+        - 是否存在自绘控件（UIA 不可见）？
+      render: shell
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: 截图或日志
+      description: 执行截图或审计日志片段（请脱敏处理）

@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     executor_click_retry_max: int = 2             # 验证失败自动重试上限
     path_replay_enabled: bool = True              # 经验路径重放开关
     deep_inspect_enabled: bool = False            # 受控多页探查（需显式 deep=True，默认关）
+    # ── v1.6 增强探查（PTrade 完整探查方案；全部可回滚，默认关）──
+    scroll_explore_enabled: bool = False          # 滚动探查：可滚动区域滚轮+多次扫描
+    context_menu_explore_enabled: bool = False    # 右键菜单探查：对关键元素右键+采集菜单项
+    dialog_explore_enabled: bool = False          # 对话框探查：点击可能触发对话框的按钮+采集
+    multi_state_inspect_enabled: bool = False     # 多状态探查：deep 模式下每页多状态快照
+    auxiliary_window_inspect_enabled: bool = False  # 辅助窗口增量探查：对辅助窗口做完整 UIA 扫描
     # ── v1.4 宿主代答提速批次：批量动作/取证工具/宿主通道重放 ──
     batch_enabled: bool = True                  # deskpilot_act_batch 批量动作通道总开关
     batch_max_actions: int = 20                 # 单批动作数上限（防超大负载）
@@ -75,9 +81,27 @@ class Settings(BaseSettings):
     profile_cache_dir: str = "~/.deskpilot/profiles"
     profile_ttl_seconds: int = 3600
 
-    # ── Profile 网络共享（docs/15；L3 远程层，当前为本地目录模拟注册表）──
+    # ── Profile 网络共享（docs/15 + docs/18；L3 远程层，多后端路由）──
     registry_enabled: bool = True
     registry_dir: str = "~/.deskpilot/registry"
+    # 远程 Profile 元素数量上限（防恶意膨胀攻击 LLM 上下文；docs/18 §4.2）
+    remote_profile_max_elements: int = 10000
+    # 注册表后端类型：local / github / http（docs/18 §2）
+    registry_backend: str = "local"
+    # GitHub-based 注册表仓库（docs/18 §2.1）
+    registry_github_repo: str = "deskpilot/profiles"
+    # manifest 本地缓存 TTL（秒；避免每次检索都拉取远程）
+    registry_manifest_cache_ttl: int = 3600
+    # HTTP Registry 服务端点（docs/18 §2.2 M5）
+    registry_endpoint: str = "http://localhost:8900"
+    # HTTP Registry 服务端口（deskpilot registry-serve 启动时使用）
+    registry_server_port: int = 8900
+    # 反馈数据目录（docs/18 §5.1 M3 轻量反馈机制）
+    feedback_dir: str = "~/.deskpilot/feedback"
+    # ── M4 签名验证（docs/18 §4.2 #3）──
+    require_signature: bool = False           # 强制要求远程 Profile 签名（关闭时未签名也放行）
+    signing_key_path: str = ""                # 发布者私钥 PEM 路径（空=不签名）
+    trusted_keys_dir: str = "~/.deskpilot/trusted_keys"  # 受信公钥目录
 
     # ── 安全（docs/04）──
     confirm_timeout_seconds: int = 120          # HIGH 风险确认超时默认拒绝
@@ -87,6 +111,12 @@ class Settings(BaseSettings):
     # ── 执行 ──
     executor_max_steps: int = 50
     executor_scroll_probe_max: int = 3          # C09 滚轮试探上限
+    # ── v1.6 增强探查参数 ──
+    scroll_explore_steps: int = 5                 # 滚动探查每区域最大滚动步数
+    scroll_explore_settle: float = 0.3            # 滚动后等待渲染稳定时间（秒）
+    context_menu_max_targets: int = 10            # 右键菜单探查最大目标元素数
+    dialog_explore_max_triggers: int = 8          # 对话框探查最大触发按钮数
+    dialog_explore_timeout: float = 1.5           # 等待对话框出现超时（秒）
     executor_relocate_max: int = 1              # C10 stale 重定位恰好一次
     action_interval_ms: int = 200               # 动作间隔（UI 稳定等待）
     # 语义键鼠通道（P0-2/P0-4：常识快捷键库与 Alt 助记符链兜底路径开关）

@@ -110,3 +110,59 @@ def _scan(im, signature: list[float], rx0: int, ry0: int, rx1: int, ry1: int,
     if best_pos is None:
         return None
     return best_pos, best_score
+
+
+# ── v1.8 DPI 感知锚点重定位 ────────────────────────────────────────────────
+
+
+def relocate_anchor_dpi_aware(
+    img: ImageInput,
+    bbox: tuple[int, int, int, int],
+    signature: Optional[list[float]],
+    cal_dpi: int = 96,
+    current_dpi: int = 96,
+    margin: float = DEFAULT_MARGIN,
+    threshold: float = DEFAULT_THRESHOLD,
+) -> Optional[tuple[int, int, int, int]]:
+    """DPI 感知锚点重定位（v1.8 改进 B）。
+
+    当标定 DPI 与运行时 DPI 不同时，将 bbox 按 DPI 比例缩放到预期位置，
+    再在缩放后位置附近扩大搜索 ROI 做模板匹配。
+
+    参数:
+        cal_dpi: 标定时的 DPI（来自 Profile.calibration_info.dpi）
+        current_dpi: 运行时 DPI（来自 get_system_dpi()）
+        其余参数同 relocate_anchor
+
+    返回: (x, y, w, h) 客户区坐标；无漂移/找不到返回 None
+    """
+    if not signature:
+        return None
+    # DPI 几乎没变（±5%），走标准路径
+    if cal_dpi <= 0 or abs(current_dpi / cal_dpi - 1.0) < 0.05:
+        return relocate_anchor(img, bbox, signature, margin, threshold)
+
+    dpi_ratio = current_dpi / cal_dpi
+    x, y, w, h = bbox
+
+    # 将 bbox 按 DPI 比例缩放到预期位置
+    sx = int(round(x * dpi_ratio))
+    sy = int(round(y * dpi_ratio))
+    sw = int(round(w * dpi_ratio))
+    sh = int(round(h * dpi_ratio))
+
+    # 动态调整搜索参数：DPI 差异越大，搜索范围越宽
+    adjusted_margin = max(margin, abs(dpi_ratio - 1.0) + 0.1)
+    # 阈值随 DPI 差异适度放宽（像素特征在不同 DPI 下有差异）
+    adjusted_threshold = max(0.35,
+                             threshold * (1.0 - abs(dpi_ratio - 1.0) * 0.15))
+
+    logger.debug("DPI 感知 relocate: cal_dpi=%d cur_dpi=%d ratio=%.2f "
+                 "bbox=(%d,%d,%d,%d)→(%d,%d,%d,%d) margin=%.2f thresh=%.2f",
+                 cal_dpi, current_dpi, dpi_ratio,
+                 x, y, w, h, sx, sy, sw, sh,
+                 adjusted_margin, adjusted_threshold)
+
+    return relocate_anchor(img, (sx, sy, sw, sh), signature,
+                           margin=adjusted_margin,
+                           threshold=adjusted_threshold)

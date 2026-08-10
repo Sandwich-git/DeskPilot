@@ -38,6 +38,9 @@
 - 从软件自身运行时提取元数据（UIA结构/菜单/快捷键/交互模式），而非依赖网络文档
 - 将用户的自然语言需求拆解为可执行的多步骤操作计划
 - 在全过程中自主执行、检测错误、自动恢复，并提供金融级安全护栏
+- 沿「通道阶梯」选择操作方式（2026-08 P0 通道化改造）：UIA 结构化 > 快捷键/Alt 助记符链
+  > 剪贴板交换，UIA 不足时自动降级到语义键鼠兜底链；L0 程序级通道（CLI/文件/协议/CDP）
+  适配器为后续增强，本轮仅预留设计位
 
 ### 1.3 四大差异化能力
 
@@ -128,9 +131,9 @@
 ├─────────────────────────────────────────────────────────────────────┤
 │                     知识管理层                                       │
 │   ┌────────────────┐ ┌────────────────┐ ┌────────────────────┐    │
-│   │ Software       │ │ Operation      │ │ Experience         │    │
-│   │ Profile Store  │ │ Knowledge Graph│ │ Replay Buffer      │    │
-│   │ (软件画像库)    │ │ (操作知识图谱)  │ │ (经验回放库)        │    │
+│   │ Software       │ │ Operation      │ │ Experience Learning│    │
+│   │ Profile Store  │ │ Knowledge Graph│ │ Layer (经验沉淀层) │    │
+│   │ (软件画像库)    │ │ (操作知识图谱)  │ │ 快捷键+视觉锚点经验 │    │
 │   └────────────────┘ └────────────────┘ └────────────────────┘    │
 ├─────────────────────────────────────────────────────────────────────┤
 │                     基础设施层                                       │
@@ -141,6 +144,17 @@
 │   └──────────┘ └──────────┘ └──────────┘ └──────────────────┘    │
 └─────────────────────────────────────────────────────────────────────┘
 ```
+
+> **通道阶梯说明（2026-08 G12 通道化改造）**：AgentTeams Skill 层内的路径推理已扩展为通道阶梯：
+> UIA 结构化（Pattern/菜单）> 快捷键 > Alt 助记符链 > 元素直点 > 应用族常识快捷键
+> （profile/app_families.py 常识知识库）> 剪贴板交换（CLIPBOARD_WRITE）；视觉 grounding 为阶梯
+> 末端兜底（依赖 OmniParser sidecar，待接入）；L0 程序级通道（CLI/文件/协议/CDP）适配器为
+> 后续增强，详见 →[02_SoftwareProfile接入 §B.4](./docs/02_SoftwareProfile接入与推理机制.md)。
+>
+> **经验沉淀层（2026-08-05 已实现，profile/learning.py）**：执行成功的兜底路径（快捷键/键盘直输）与宿主
+> 视觉标定锚点统一沉淀回 Profile（known_shortcuts 扩展字段 + vision 元素），复用阶梯调整为：
+> 快捷键（含 learned）> 已验证 vision 锚点 > 菜单/助记符 > 直点 > 常识推断，
+> 详见 →[12_经验沉淀层设计](./docs/12_经验沉淀层设计.md)。
 
 ### 2.2 数据流（感知-决策-执行闭环）
 
@@ -186,8 +200,8 @@
 | # | 子文档 | 职责 | 核心组件 |
 |---|--------|------|---------|
 | 01 | [感知层设计](./docs/01_感知层设计.md) | 渐进式并行感知（L0-L3）、UIA 探查、OmniParser 视觉补全、坐标锚定 | PerceptionEngine, UIAFocusScanner, VisionBlindFiller, ElementFusion, CoordMapper |
-| 02 | [SoftwareProfile 接入与推理机制](./docs/02_SoftwareProfile接入与推理机制.md) | Profile 消费、操作路径推理、操作方式推理、结果验证、分层降级 | ProfileConsumer, PathPlanner, ActionMethodResolver, ResultVerifier, DegradationStrategy |
-| 03 | [Agent 编排与协作](./docs/03_Agent编排与协作.md) | 任务分解、执行循环、软件探查、结果验证、AgentTeams 框架映射 | ManagerAgent, OperatorAgent, InspectorAgent, VerifierAgent |
+| 02 | [SoftwareProfile 接入与推理机制](./docs/02_SoftwareProfile接入与推理机制.md) | Profile 消费、操作路径推理、操作方式推理、结果验证、分层降级、经验沉淀层 Profile 扩展字段与消费优先级 | ProfileConsumer, PathPlanner, ActionMethodResolver, ResultVerifier, DegradationStrategy, ExperienceLearner |
+| 03 | [Agent 编排与协作](./docs/03_Agent编排与协作.md) | 任务分解、执行循环、软件探查、结果验证、AgentTeams 框架映射、任务成功后的经验回写职责与触发条件 | ManagerAgent, OperatorAgent, InspectorAgent, VerifierAgent |
 | 04 | [安全与审计](./docs/04_安全与审计.md) | 两级风险判定、语义风险识别、操作审批、审计日志、Checkpoint 管理 | SafetyGuard, SemanticRiskAnalyzer, CheckpointManager, AuditLogger |
 | 05 | [产品形态与接口设计](./docs/05_产品形态与接口设计.md) | MCP Server、AgentTeams Skill 封装、CLI 工具、SDK、Profile 缓存/共享 | DeskPilotSkill, DeskPilotMCPServer, CLI, SoftwareProfileStore |
 | 06 | [评测方案与实施计划](./docs/06_评测方案与实施计划.md) | 分层评测指标、DeskPilot-Bench Mini、A/B 对比实验、14 天开发排期 | BenchmarkRunner, AutoJudge, ExperimentReport |
@@ -195,6 +209,9 @@
 | 08 | [最小黄金链路开发方案](./docs/08_最小黄金链路开发方案.md) | 代码实现阶段执行方案：MVP 范围、Qoder 辅助工作流、Day 0-7 任务拆解、需求追踪矩阵 | 功能点 a-i 追踪表、M1/M2 验收清单 |
 | 09 | [Qoder 并行开发执行计划](./docs/09_Qoder并行开发执行计划.md) | 多 SubAgent 并行开发：拆分方案、协调机制、指令模板、CP1-CP3 检查点 | SubAgent 分配表、时序甘特图、契约冻结流程 |
 | 10 | [弹窗检测与错误回传设计](./docs/10_弹窗检测与错误回传设计.md) | 模态对话框检测、错误信息提取、结构化回传与重规划 | PopupDetector, DialogParser, PopupRecoveryPlanner |
+| 11 | [使用手册](./docs/11_使用手册.md) | MVP 全产品形态使用指南：CLI/SDK/MCP Server/Skill、安装与环境、评测入口 | — |
+| 12 | [经验沉淀层设计](./docs/12_经验沉淀层设计.md) | 成功经验跨任务沉淀：快捷键/键盘直输路径与视觉标定锚点统一入库、触发时机、更新策略、复用优先级与退化 | ExperienceLearner, Shortcut 扩展字段, vision 标定元数据 |
+| 13 | [ComputerUse 对比测试方案](./docs/13_ComputerUse对比测试方案.md) | DeskPilot vs 市场成熟 Computer-Use 量化对比：token 成本/时长拆解/多轮编排指标体系、公平性控制、评分卡与执行预算 | AgentAdapter, N 臂对比报告, 宿主代理计量层 |
 
 ### 3.1 模块关系图
 
@@ -225,6 +242,8 @@ graph TB
     subgraph 知识层
         PS[SoftwareProfileStore]
         SP[SoftwareProfile]
+        AF[app_families 常识知识库 G12]
+        EL[ExperienceLearner 经验沉淀层]
     end
     
     MCP --> SKILL
@@ -242,7 +261,12 @@ graph TB
     INS --> SP
     SP --> PS
     PS --> PP
+    AF --> PP
+    INS --> AF
     PE --> OP
+    OP --> EL
+    MCP --> EL
+    EL --> SP
 ```
 
 ---
@@ -515,7 +539,7 @@ profile = await agent.inspect("SAP GUI")
 | P06 | 01_感知层 | PrintWindow 黑屏：DirectX/OpenGL 窗口返回黑屏 | 低 | 回退到 mss 全屏截取 + 客户区裁剪 | 标记为"截图不可用"，仅使用 UIA | 待验证 |
 | P07 | 01_感知层 | UIPI 权限隔离：目标应用以管理员运行时无法操作 | 中 | 启动时检测并请求管理员权限 | 日志记录 + 提示用户以管理员运行 | 待验证 |
 | P08 | 01_感知层 | OmniParser GPU 依赖：无 GPU 环境无法运行 | 中 | ① 提供 CPU 模式（延迟 2s） ② 云端 VLM 模式 | 跳过 L2，直接从 L1 进入 L3 | 待验证 |
-| P09 | 02_Profile接入 | Profile 信息不完整：菜单未展开、快捷键缺失 | 高 | ① DegradationStrategy 分层降级 ② 实时 UIA 补充扫描 | 降级到纯视觉方案 | 待验证 |
+| P09 | 02_Profile接入 | Profile 信息不完整：菜单未展开、快捷键缺失 | 高 | ① DegradationStrategy 分层降级 ② 实时 UIA 补充扫描 ③ 语义键鼠兜底链（G12） | 语义兜底未命中 → 空路径交规则/宿主/视觉 | 已实现（三档降级+语义兜底链，单测覆盖；视觉 grounding 待 sidecar） |
 | P10 | 02_Profile接入 | 意图匹配不准确：用户意图与菜单/快捷键名称不匹配 | 中 | ① 模糊匹配（编辑距离） ② LLM 语义映射 | 降级到视觉搜索 | 待验证 |
 | P11 | 02_Profile接入 | 动态 UI 失效：缓存的 Profile 与实际 UI 不匹配 | 高 | ① 每次使用前快速校验关键元素 ② Profile 版本控制+TTL | 触发重新探查 | 待验证 |
 | P12 | 02_Profile接入 | 操作结果验证不确定：像素/UIA 信号矛盾 | 中 | ① 多信号加权 ② 信号矛盾时调用 VLM | 接受不确定性，标记为"待确认" | 待验证 |
@@ -538,7 +562,7 @@ profile = await agent.inspect("SAP GUI")
 | P29 | 06_评测方案 | 机器判定覆盖不全：部分任务难以自动判定 | 中 | 优先选择可机器判定的任务；辅以像素 diff + 人工复核 | 部分任务改为人工判定（录像留档） | 待验证 |
 | P30 | 06_评测方案 | 14 天时间不足：Phase 2-3 任务密集 | 高 | Phase 1 为最低保障（5 天出核心）；Phase 2 可裁剪 | 初赛仅提交方案+PPT+Demo 视频 | 待验证 |
 | C01 | 探查环节 | 菜单展开副作用：展开后未关闭遮挡扫描，个别菜单项触发性强 | 高 | 展开后立即 Esc 关闭+焦点校验；SafetyGuard 白名单；200ms 稳定等待 | 仅采集静态可见菜单项，标记 coverage=partial | 已实测验证（inspector ExpandCollapse 程序化展开；bench T3-1/T3-5 实测菜单 33 条/快捷键 23 条，completeness 0.93-1.00） |
-| C02 | 探查环节 | 自绘软件探查空转：UIA 树仅一个 Pane，生成近空 Profile | 高 | 元素<10 个时切 OmniParser 全屏检测填充（source=vision） | Profile 标记 uia_coverage=low，消费端纯视觉 | 部分实现（消费端降级已有；探查端视觉填充依赖 L2 sidecar，未搭建） |
+| C02 | 探查环节 | 自绘软件探查空转：UIA 树仅一个 Pane，生成近空 Profile | 高 | 元素<10 个时切 OmniParser 全屏检测填充（source=vision）；宿主视觉标定通道（G13）：deskpilot_calibrate 截图回传宿主枚举元素 → commit_calibration 入库 source=vision，无需 OmniParser | Profile 标记 uia_coverage=low，消费端纯视觉 | 已实现（2026-08-05，经验沉淀层宿主标定通道：标定入库 + planner vision 锚点档 + 尺寸守卫，test_learning 15 用例；探查端 OmniParser 自动填充仍待 sidecar） |
 | C03 | 探查环节 | 虚拟化容器不完整：DataGrid/ListView 仅可见项在 UIA 树 | 中 | 识别虚拟化容器只记容器元数据不枚举子项 | 文档化约定：虚拟化列表不入 Profile 元素清单 | 已实现（uia_scanner 识别虚拟化容器并记录元数据，bench 实测日志可见） |
 | C04 | 探查环节 | 探查中意外弹窗打断扫描循环导致卡死 | 中 | 检测新 Window 顶层元素→记录 dialogs→Esc 后继续；3 次中断终止 | 返回部分 Profile | 已实现（inspector 弹窗检测计数+继续扫描，bench 实测日志可见 C04 计数；降级分支单测覆盖） |
 | C05 | 探查环节 | Electron 元素名缺失：aria-label 未设置时 Name 为空 | 中 | AutomationId+ClassName+bbox 备选标识；视觉 caption 补名 | 空名元素仅支持 click_xy，不进语义匹配池 | 部分实现（备选标识已有；视觉补名依赖 L2） |
@@ -548,22 +572,25 @@ profile = await agent.inspect("SAP GUI")
 | C09 | 执行环节 | 屏幕外元素死路：元素不在可视区直接点击会点错 | 高 | 执行前可见性检查→ScrollIntoView/滚动条→复查后执行 | 无 Scroll Pattern 时滚轮试探+重扫定位 | 部分实现（executor 可见性检查+滚轮试探 executor_scroll_probe_max；实测用例待补） |
 | C10 | 执行环节 | 过期元素引用：UI 刷新后旧句柄失效（COM 异常） | 中 | 捕获异常→automation_id+name 重新定位一次→再执行 | 二次失败切视觉路径 click_xy | 已实现（executor stale 重定位恰好一次 executor_relocate_max=1，单测覆盖） |
 | C11 | 验证环节 | 信号缺失未归一化：纯 UIA 不可用时固定权重失真 | 中 | 按可用信号重归一化；仅剩像素时 VLM 提升为默认启用 | 全缺失→passed=None 交 VerifierAgent 复核 | 已实现（verifier 四信号+缺失归一化，单测覆盖） |
+| C12 | Profile 消费 | UIA 不足时无非视觉兜底通道：自绘/陌生软件探查空转后只能交 LLM/视觉 | 高 | 通道阶梯 P0 改造：软件族识别+常识快捷键库（app_families）、Alt 助记符链（MenuPath.mnemonics）、语义键鼠兜底链接入 degradation | L0 程序级通道（CLI/文件/协议/CDP）适配器为后续增强；视觉 grounding 待 OmniParser sidecar | 已实现（2026-08-05，P0-2/P0-4 + 阶段 C 最小版，单测 373 绿；L0 适配器未实现） |
+| C13 | 执行环节 | 剪贴板为全局共享资源：写入会污染用户数据 | 中 | CLIPBOARD_WRITE 动作内置写前备份/操作后恢复；静态风险分级 MEDIUM；恢复可配置关闭（clipboard_restore） | 恢复失败仅告警不阻断主操作 | 已实现（executor 剪贴板通道+备份恢复，单测覆盖） |
+| C14 | 探查环节 | 中文菜单助记符缺失：UIA AccessKey 常为空，助记符链无数据源 | 中 | _mnemonic_of 双路提取（AccessKey → 菜单名 & 标记）；缺失时 mnemonics=None，planner 自动跳过该路径 | Alt KeyTips OCR 探查（Ribbon 类软件）为 P1 增强，依赖 OCR 组件（未实现） | 部分实现（双路提取已完成；OCR 探查未实现） |
 
 ### 风险分布统计
 
 | 风险等级 | 数量 | 占比 |
 |---------|------|------|
-| 高 | 12 | 29% |
-| 中 | 24 | 59% |
-| 低 | 5 | 12% |
-| **合计** | **41** | 100% |
+| 高 | 13 | 30% |
+| 中 | 26 | 59% |
+| 低 | 5 | 11% |
+| **合计** | **44** | 100% |
 
 ### 覆盖度审查结论（2026-08，C 系列；状态列已按代码与测试实际状态回填）
 
 | 覆盖状态 | 阻塞点 | 说明 |
 |---------|--------|------|
-| 已实现/已验证（5 条） | C01/C03/C04/C06/C10/C11 | 代码已实现且有单测或 bench 实测证据（C01 为实测验证，其余单测+实测） |
-| 部分实现（5 条） | C02/C05/C07/C08/C09 | 有核心机制，缺视觉依赖分支/行为细则/实测用例 |
+| 已实现/已验证（9 条） | C01/C02/C03/C04/C06/C10/C11/C12/C13 | 代码已实现且有单测或 bench 实测证据（C01 为实测验证；C12/C13 为 2026-08-05 通道化改造；C02 经宿主视觉标定通道（G13 经验沉淀层）解决，OmniParser 自动填充仍待 sidecar） |
+| 部分实现（5 条） | C05/C07/C08/C09/C14 | 有核心机制，缺视觉依赖分支/行为细则/实测用例（C14 双路提取完成，OCR 探查未实现） |
 | 未覆盖 | 无 | 原 4 条未覆盖项（C03/C04/C06/C09）均已至少部分实现 |
 
 > 验证测试用例见 →[06_评测方案与实施计划 §12 阻塞点验证测试用例](./docs/06_评测方案与实施计划.md)。
@@ -577,6 +604,7 @@ profile = await agent.inspect("SAP GUI")
 | 能力维度 | UFO³ | Agent-S2 | Cua | UI-TARS | **DeskPilot v3.0** |
 |----------|------|----------|-----|---------|---------------------|
 | UIA 结构化操作 | ✅✅✅ | ✅✅ | ❌ | ❌ | ✅✅✅ |
+| 非 UIA 兜底通道（语义键鼠/剪贴板，G12） | ✅（帮助文档 RAG 知识注入） | ❌ | ❌ | ❌ | ✅✅（应用族常识库+Alt 助记符链+剪贴板通道；L0 程序级通道为后续增强） |
 | 视觉盲区补全 | ✅✅ | ✅✅✅ | ✅✅ | ✅✅✅ | ✅✅✅ (OmniParser 盲区补) |
 | 并行感知融合 | ❌ | ❌ | ❌ | ❌ | ✅✅✅ (UIA+Vision并行) |
 | 结构化软件画像（运行时探查） | ❌(需app.yaml) | ❌ | ❌ | ❌ | ✅✅✅ (InspectorAgent) |

@@ -43,6 +43,20 @@ class ExperienceLearner:
         self.path_recorder = TaskPathRecorder()
         # v1.3 锚点自维护事件（P2-9）：{"name", "ok"}
         self._anchor_events: list[dict] = []
+        # v1.5.2 探查预选参照锚点（inspector 识别，标定阶段消费）
+        self._ref_anchor_candidates: list[dict] = []
+
+    # ── v1.5.2 探查预选参照锚点接收 ─────────────────────────────
+
+    def set_ref_anchor_candidates(self, ref_elements: list[dict]) -> None:
+        """接收探查预选的参照锚点（name + bbox 字典列表），标定时优先用作参照。
+
+        ref_elements 格式: [{"name": "...", "bbox": (x, y, w, h)}, ...]
+        来自 inspector 识别的 S1/S2 级稳定 UIA 元素。
+        """
+        self._ref_anchor_candidates = [
+            e for e in ref_elements if e.get("name") and e.get("bbox")
+        ]
 
     # ── 记录接口（触发源 T1/T3，docs/12 §4）─────────────────────────
 
@@ -128,12 +142,17 @@ class ExperienceLearner:
                                    "dpi": dpi}
         # v1.5: 计算 ratio_rect 和 offset_from（docs/17 §3.2/§4.1）
         from deskpilot.perception.coord_mapper import rect_to_ratio
+        # v1.5.2: 参照锚点候选池——优先使用探查预选的 UIA 参照锚点
+        if self._ref_anchor_candidates:
+            ref_pool = self._ref_anchor_candidates + valid  # UIA 参照 + vision 元素
+        else:
+            ref_pool = valid  # 无预选时回退当前行为
         for el_dict in valid:
             bbox = el_dict["bbox"]
             el_dict["ratio_rect"] = list(rect_to_ratio(bbox, (win_w, win_h)))
             # v1.5.1: X/Y 轴分离 offset_from（不同轴可使用不同参照锚点）
             el_dict["offset_from"] = self._compute_offset_from(
-                bbox, (win_w, win_h), all_elements=valid, self_name=el_dict["name"])
+                bbox, (win_w, win_h), all_elements=ref_pool, self_name=el_dict["name"])
         return {"stored": len(valid), "skipped": skipped}
 
     # ── v1.3 任务路径便捷接口（operator 接线用，转发 path_recorder）──
@@ -258,6 +277,7 @@ class ExperienceLearner:
         self._vision_commit = None
         self.path_recorder = TaskPathRecorder()
         self._anchor_events = []
+        self._ref_anchor_candidates = []
 
     # ── 内部：快捷键事件合并 ─────────────────────────────────────────
 
@@ -327,7 +347,9 @@ class ExperienceLearner:
                 bounding_rect=el["bbox"], source="vision",
                 confidence=VISION_INITIAL_CONFIDENCE,
                 anchor_signature=el.get("anchor_signature"),
-                page_context=el.get("page_context", ""))
+                page_context=el.get("page_context", ""),
+                ratio_rect=el.get("ratio_rect"),
+                offset_from=el.get("offset_from"))
             # 按名称去重：重复标定覆盖旧 bbox 并重置置信度（docs/12 §5.1）
             replaced = False
             for i, old in enumerate(profile.interactive_elements):

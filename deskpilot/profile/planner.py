@@ -227,6 +227,9 @@ class PathPlanner:
                         "anchor_bbox": [x, y, w, h]}
         if el.anchor_signature:
             params["anchor_signature"] = el.anchor_signature
+        # v1.8: 传递标定 DPI，供 executor DPI 感知 relocate 使用
+        if profile and profile.calibration_info and profile.calibration_info.dpi:
+            params["cal_dpi"] = profile.calibration_info.dpi
         if el.page_context:
             params["page_context"] = el.page_context  # operator 预检消费（P-11）
         # v1.5.1: 传递 offset_from（X/Y 轴分离参照偏移），executor 运行时优先用此重算坐标
@@ -236,6 +239,12 @@ class PathPlanner:
             refs_info = self._resolve_offset_ref_info(el.offset_from, profile)
             if refs_info:
                 params["offset_from_refs"] = refs_info
+            # v1.5.2: 传递 ratio_xy 作为 offset_from 失败时的降级兜底
+            if el.ratio_rect and len(el.ratio_rect) == 4:
+                params["ratio_xy"] = [
+                    el.ratio_rect[0] + el.ratio_rect[2] / 2,
+                    el.ratio_rect[1] + el.ratio_rect[3] / 2,
+                ]
         return OperationPath(
             steps=[Action(type=ActionType.CLICK_XY, target=target_intent,
                           task_summary=target_intent, params=params)],

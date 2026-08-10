@@ -355,3 +355,136 @@ def find_color_regions(img: ImageInput, target_rgb: tuple[int, int, int],
                             (max(ys) - min(ys) + 1) * grid))
     regions.sort(key=lambda r: r[2] * r[3], reverse=True)
     return regions
+
+
+# ── 结构拓扑签名（v1.8 DPI 不变辅助匹配，docs/20 §9.5）──────────────────
+
+# 8 方向编码：顺时针从正东开始
+_DIRECTION_LABELS = ("E", "NE", "N", "NW", "W", "SW", "S", "SE")
+# 控件类型 → 整数 ID（稳定编码，不依赖具体软件）
+_TYPE_ID_MAP = {
+    "Button": 1, "ToggleButton": 1, "SplitButton": 1,
+    "Edit": 2, "ComboBox": 2, "ListItem": 2,
+    "TabItem": 3, "Tab": 3,
+    "MenuItem": 4,
+    "Text": 5, "Document": 5,
+    "TreeItem": 6, "Tree": 6,
+    "DataItem": 7, "DataGrid": 7,
+    "CheckBox": 8, "RadioButton": 8,
+    "Slider": 9, "Spinner": 9,
+    "ScrollBar": 10,
+    "Pane": 11, "Group": 11, "Window": 11,
+}
+
+
+def compute_structural_signature(
+    target_bbox: tuple[int, int, int, int],
+    all_bboxes: list[tuple[tuple[int, int, int, int], str]],
+    k: int = 5,
+) -> Optional[dict]:
+    """结构拓扑签名（DPI 不变，docs/20 §9.5）。
+
+    提取目标元素与最近邻 k 个元素的空间关系：
+    - 方位角：atan2(dy, dx) → 8 方向编码
+    - 距离比：dist / max_dist → 归一化到 [0, 1]
+    - 类型编码：control_type → 整数 ID
+
+    参数:
+        target_bbox: 目标元素 bbox (x, y, w, h)
+        all_bboxes: 其他元素的 [(bbox, control_type), ...] 列表
+        k: 最近邻数量
+
+    返回: {
+        "neighbors": [(direction, dist_ratio, type_id), ...],
+        "density": float,  # 邻域元素密度
+    }
+    无有效邻居时返回 None
+    """
+    import math
+
+    cx = target_bbox[0] + target_bbox[2] // 2
+    cy = target_bbox[1] + target_bbox[3] // 2
+
+    # 计算到所有其他元素的距离和方向
+    distances: list[tuple[float, int, str, int, int]] = []  # (dist, angle_idx, type_id, dx, dy)
+    for bbox, ctype in all_bboxes:
+        ox = bbox[0] + bbox[2] // 2
+        oy = bbox[1] + bbox[3] // 2
+        if ox == cx and oy == cy:
+            continue  # 跳过自身
+        dx = ox - cx
+        dy = oy - cy
+        dist = math.sqrt(dx * dx + dy * dy)
+        if dist < 1.0:
+            continue  # 重叠元素跳过
+        # 8 方向量化：角度 → 0~7
+        angle = math.atan2(-dy, dx)  # 屏幕坐标 y 轴向下，取负得数学坐标
+        if angle < 0:
+            angle += 2 * math.pi
+        angle_idx = int(angle / (math.pi / 4) + 0.5) % 8
+        type_id = _TYPE_ID_MAP.get(ctype, 0)
+        distances.append((dist, angle_idx, type_id, dx, dy))
+
+    if not distances:
+        return None
+
+    # 取最近邻 k 个
+    distances.sort(key=lambda t: t[0])
+    neighbors_raw = distances[:k]
+
+    # 距离归一化：用第 k 近的距离作为 max_dist
+    max_dist = neighbors_raw[-1][0] if neighbors_raw else 1.0
+    if max_dist < 1.0:
+        max_dist = 1.0
+
+    neighbors = []
+    for dist, angle_idx, type_id, _, _ in neighbors_raw:
+        dist_ratio = round(dist / max_dist, 4)
+        neighbors.append((_DIRECTION_LABELS[angle_idx], dist_ratio, type_id))
+
+    # 邻域密度：单位距离内的元素数
+    all_dists = [d[0] for d in distances]
+    radius = max_dist if max_dist > 0 else 1.0
+    density = round(len(distances) / (radius * radius) * 1000, 4)
+
+    return {"neighbors": neighbors, "density": density}
+
+
+def structural_signature_similarity(
+    a: Optional[dict], b: Optional[dict]
+) -> float:
+    """结构签名相似度 ∈ [0, 1]。
+
+    匹配策略：
+    - 方向一致 +0.4（权重 0.4）
+    - 距离比接近 +0.3（权重 0.3）
+    - 类型一致 +0.3（权重 0.3）
+    按最近邻位置逐对比较，缺失邻居记 0 分。
+    """
+    if not a or not b:
+        return 0.0
+    na = a.get("neighbors", [])
+    nb = b.get("neighbors", [])
+    if not na or not nb:
+        return 0.0
+
+    max_k = max(len(na), len(nb))
+    total_score = 0.0
+    for i in range(max_k):
+        if i >= len(na) or i >= len(nb):
+            continue  # 缺失邻居记 0
+        dir_a, dist_a, type_a = na[i]
+        dir_b, dist_b, type_b = nb[i]
+        # 方向一致
+        dir_score = 1.0 if dir_a == dir_b else 0.0
+        # 距离比接近
+        dist_score = max(0.0, 1.0 - abs(dist_a - dist_b) * 2.5)
+        # 类型一致
+        type_score = 1.0 if type_a == type_b else (0.3 if abs(type_a - type_b) <= 1 else 0.0)
+        total_score += 0.4 * dir_score + 0.3 * dist_score + 0.3 * type_score
+
+    # 按实际匹配数归一化
+    matched = min(len(na), len(nb))
+    if matched == 0:
+        return 0.0
+    return total_score / max_k

@@ -31,12 +31,15 @@ from deskpilot.profile.app_families import detect_family
 from deskpilot.profile.models import (
     CalibrationInfo,
     ContainerInfo,
+    ContextMenuItem,
+    DialogElement,
     LaunchMethod,
     MenuPath,
     Region,
     ScrollDescriptor,
     Shortcut,
     SoftwareProfile,
+    StateVariant,
     UIAElement,
 )
 
@@ -124,6 +127,9 @@ class InspectorAgent:
         # ⑤ 功能区聚类
         regions = self._cluster_regions(elements, hwnd)
 
+        # ⑤-b 参照锚点预选（v1.5.2）：从 UIA 元素中识别 S1/S2 级稳定参照
+        ref_anchors = self._select_ref_anchors(elements, regions)
+
         # ⑥ title_pattern 生成（C06）
         title_pattern = self.build_title_pattern(meta.title)
 
@@ -197,6 +203,10 @@ class InspectorAgent:
         # 低覆盖且视觉通道未补全 → 视觉能力缺口（探查期 vision_calibrated 必为 False）
         if uia_coverage == "low" and not vision_fallback_used:
             weakness.append("vision")
+
+        # ── v1.7 经验 #1：render_tier 自动判定（自绘 UI 检测）──
+        render_tier = self._detect_render_tier(uia_count, content_count, content_density)
+
         profile = SoftwareProfile(
             app_name=app_name,
             process_name=meta.process_name,
@@ -223,7 +233,13 @@ class InspectorAgent:
             coverage_weakness=sorted(set(weakness)),
             content_density=round(content_density, 3),
             anonymous_tabs=anonymous,
+            ref_anchor_names=[e.name for e in ref_anchors if e.name],
+            render_tier=render_tier,
         )
+        # ── v1.8 改进 A：UIA 元素坐标归一化（ratio_rect + offset_from）──
+        self._normalize_uia_coordinates(elements, cal.window_size, ref_anchors)
+        # ── v1.8 改进 C：结构拓扑签名（DPI 不变辅助匹配）──
+        self._compute_structural_signatures(elements)
         # v1.3 受控多页探查（P-05）：逐页快照摘要，供宿主逐页标定
         if deep and self._settings().deep_inspect_enabled:
             try:
@@ -231,12 +247,119 @@ class InspectorAgent:
                     self._deep_pages, hwnd, elements)
             except Exception as e:
                 logger.warning("deep 探查异常降级（不影响主 Profile）: %s", e)
+        # ── v1.6 增强探查（PTrade 完整探查方案）──
+        # 所有增强探查在 profile 构建后、返回前执行，结果合并到 profile
+        # 每项增强独立降级，不影响其他项和主 Profile
+        await self._run_enhanced_inspections(
+            hwnd, profile, elements, auxiliary, deep)
         logger.info("探查完成: %s（元素=%d, 菜单=%d, 快捷键=%d, 容器=%d, 滚动=%d, "
                     "completeness=%.2f, coverage=%s, family=%s）",
-                    app_name, len(elements), len(menu_paths), len(shortcuts),
+                    app_name, len(profile.interactive_elements),
+                    len(menu_paths), len(shortcuts),
                     len(containers), len(scroll_descriptors),
                     completeness, coverage, app_family)
         return profile
+
+    async def _run_enhanced_inspections(self, hwnd: int,
+                                        profile: SoftwareProfile,
+                                        base_elements: list[UIAElement],
+                                        auxiliary: list[dict],
+                                        deep: bool) -> None:
+        """v1.6 增强探查编排：依次执行滚动/右键/对话框/多状态/辅助窗口探查。
+
+        每项增强独立降级，结果合并到 profile。运行于工作线程（asyncio.to_thread）
+        因为底层 UIA 操作是同步的。
+        """
+        settings = self._settings()
+        # ① 滚动探查
+        if settings.scroll_explore_enabled:
+            try:
+                scroll_els, done = await asyncio.to_thread(
+                    self._scroll_explore, hwnd, base_elements)
+                if done:
+                    profile.scroll_explored = True
+                    before = len(profile.interactive_elements)
+                    profile.interactive_elements.extend(scroll_els)
+                    # 提取新增元素的快捷键
+                    for el in scroll_els:
+                        if el.accelerator_key and el.name:
+                            sc = self.parse_shortcut(el.accelerator_key)
+                            if sc:
+                                profile.known_shortcuts.append(
+                                    Shortcut(key=sc, action=el.name,
+                                             source="inspection"))
+                    logger.info("滚动探查合并: +%d 元素", len(scroll_els))
+            except Exception as e:
+                logger.warning("滚动探查降级: %s", e)
+        # ② 右键菜单探查
+        if settings.context_menu_explore_enabled:
+            try:
+                menus, done = await asyncio.to_thread(
+                    self._context_menu_explore, hwnd, base_elements)
+                if done:
+                    profile.context_menu_explored = True
+                    profile.context_menus = menus
+                    # 右键菜单中的快捷键也合并到 known_shortcuts
+                    for mi in menus:
+                        if mi.shortcut:
+                            profile.known_shortcuts.append(
+                                Shortcut(key=mi.shortcut, action=mi.label,
+                                         source="inspection"))
+                    logger.info("右键菜单探查合并: %d 个菜单项", len(menus))
+            except Exception as e:
+                logger.warning("右键菜单探查降级: %s", e)
+        # ③ 对话框探查
+        if settings.dialog_explore_enabled:
+            try:
+                dialog_els, done = await asyncio.to_thread(
+                    self._dialog_explore, hwnd, base_elements)
+                if done:
+                    profile.dialog_explored = True
+                    profile.dialog_elements = dialog_els
+                    # 对话框元素也加入 interactive_elements（带 dialog 页上下文）
+                    for de in dialog_els:
+                        profile.interactive_elements.append(UIAElement(
+                            name=de.element_name,
+                            control_type=de.control_type,
+                            bounding_rect=de.bounding_rect,
+                            source="uia",
+                            page_context=f"dialog:{de.dialog_title[:20]}",
+                            semantic_tag="dialog",
+                        ))
+                    logger.info("对话框探查合并: %d 个元素", len(dialog_els))
+            except Exception as e:
+                logger.warning("对话框探查降级: %s", e)
+        # ④ 多状态探查（依赖 deep 模式）
+        if deep and settings.multi_state_inspect_enabled:
+            try:
+                variants = await asyncio.to_thread(
+                    self._multi_state_inspect, hwnd, base_elements)
+                profile.state_variants = variants
+                # 状态变体中的新元素名也加入 interactive_elements
+                existing_names = {(el.name or "")
+                                   for el in profile.interactive_elements}
+                for v in variants:
+                    for name in v.new_element_names:
+                        if name and name not in existing_names:
+                            existing_names.add(name)
+                            profile.interactive_elements.append(UIAElement(
+                                name=name, source="uia",
+                                page_context=v.page_context,
+                            ))
+                logger.info("多状态探查合并: %d 个状态变体", len(variants))
+            except Exception as e:
+                logger.warning("多状态探查降级: %s", e)
+        # ⑤ 辅助窗口增量探查
+        if settings.auxiliary_window_inspect_enabled:
+            try:
+                aux_els, done = await asyncio.to_thread(
+                    self._auxiliary_window_inspect, hwnd, auxiliary)
+                if done:
+                    profile.auxiliary_inspected = True
+                    profile.interactive_elements.extend(aux_els)
+                    logger.info("辅助窗口探查合并: +%d 元素", len(aux_els))
+            except Exception as e:
+                logger.warning("辅助窗口探查降级: %s", e)
 
     # ── 双通道视觉补全（docs/16 §2.3）───────────────────────────
 
@@ -277,6 +400,10 @@ class InspectorAgent:
                 vision_els = await asyncio.wait_for(
                     filler.fill_blind_spots(shot_png, elements),
                     timeout=settings.vision_inspect_timeout + 1.0)
+                # ── v1.7 经验 #2/#3：视觉元素自动标注 semantic_tag ──
+                for el in vision_els:
+                    if el.source in ("vision", "fused") and not el.semantic_tag:
+                        el.semantic_tag = self._auto_semantic_tag(el)
                 before = len(elements)
                 merged = ElementFusion().merge(elements, vision_els)
                 added = len(merged) - before
@@ -665,6 +792,206 @@ class InspectorAgent:
                 regions[name] = Region(name=name, elements=ids)
         return regions
 
+    def _select_ref_anchors(self, elements: list[UIAElement],
+                              regions: dict) -> list[UIAElement]:
+        """v1.5.2 参照锚点预选：从 UIA 元素中识别 S1/S2 级稳定参照锚点。
+
+        评分规则（按结构稳定性 + UIA 可重定位性）：
+          +3: semantic_tag 以 toolbar/statusbar 开头（结构固定区）
+          +2: semantic_tag 以 menubar 开头
+          +2: control_type 属于 {Button, ToggleButton, SplitButton, TabItem, MenuItem}
+          +1: automation_id 非空（UIA 可重定位）
+          +1: name 非空且非通用名
+          +1: source == "uia"（非视觉补全元素）
+          -2: control_type 属于 {Pane, Group, ListItem}（通用容器，不可靠）
+
+        仅保留评分 >= 3 的元素，按评分降序取 Top-8。
+        >= 5 → S1（结构固定），>= 3 → S2（半稳定）。
+        """
+        _STABLE_TYPES = {"Button", "ToggleButton", "SplitButton", "TabItem", "MenuItem"}
+        _GENERIC_TYPES = {"Pane", "Group", "ListItem"}
+        _GENERIC_NAMES = {"Pane", "Group", "Container", "Content", "Border", "Grid"}
+        _MAX_REF_ANCHORS = 8
+
+        scored: list[tuple[int, UIAElement]] = []
+        for el in elements:
+            score = 0
+            tag_region = el.semantic_tag.split("/")[0] if el.semantic_tag else ""
+
+            # 结构区域加分
+            if tag_region in ("toolbar", "statusbar"):
+                score += 3
+            elif tag_region == "menubar":
+                score += 2
+
+            # 控件类型加分
+            if el.control_type in _STABLE_TYPES:
+                score += 2
+            elif el.control_type in _GENERIC_TYPES:
+                score -= 2
+
+            # UIA 可重定位性
+            if el.automation_id:
+                score += 1
+
+            # 名称质量
+            name = (el.name or "").strip()
+            if name and name not in _GENERIC_NAMES:
+                score += 1
+
+            # 来源可信度
+            if el.source == "uia":
+                score += 1
+
+            if score >= 3:
+                scored.append((score, el))
+
+        # 按评分降序取 Top-K，仅对入选元素设置标记
+        scored.sort(key=lambda t: t[0], reverse=True)
+        top_k = scored[:_MAX_REF_ANCHORS]
+        result = []
+        for sc, el in top_k:
+            el.is_ref_anchor = True
+            el.ref_stability = "S1" if sc >= 5 else "S2"
+            result.append(el)
+        if result:
+            logger.info("参照锚点预选: %d 个（S1=%d, S2=%d）",
+                        len(result),
+                        sum(1 for e in result if e.ref_stability == "S1"),
+                        sum(1 for e in result if e.ref_stability == "S2"))
+        return result
+
+    # ── v1.8 改进 A：探查阶段 UIA 元素坐标归一化（跨分辨率可移植）──
+
+    @staticmethod
+    def _normalize_uia_coordinates(
+        elements: list[UIAElement],
+        window_size: tuple[int, int],
+        ref_anchors: list[UIAElement],
+    ) -> int:
+        """为 UIA 元素补算 ratio_rect 和 offset_from（纯算术，无需截图）。
+
+        与标定阶段 learning.py 计算口径一致，区别：
+        - 不需要截图（无 anchor_signature 采集）
+        - 参照锚点来自 UIA 预选结果（is_ref_anchor=True）+ 全部 UIA 元素
+        - 仅处理 source="uia" 且有 name 和有效 bbox 的元素
+
+        Returns: 已归一化的元素数量
+        """
+        if not window_size or window_size == (0, 0):
+            return 0
+        from deskpilot.perception.coord_mapper import rect_to_ratio
+
+        # 构造参照锚点池（供 offset_from 选择）
+        ref_pool: list[dict] = []
+        for e in ref_anchors:
+            if e.name and e.is_ref_anchor:
+                ref_pool.append({"name": e.name, "bbox": e.bounding_rect})
+        # 补充所有有名称的 UIA 元素作为候选参照（扩大选择范围）
+        all_pool = ref_pool + [
+            {"name": e.name, "bbox": e.bounding_rect}
+            for e in elements if e.name and e.source == "uia"
+            and e.bounding_rect != (0, 0, 0, 0)
+        ]
+
+        count = 0
+        for el in elements:
+            if el.source != "uia" or not el.name:
+                continue
+            if el.bounding_rect == (0, 0, 0, 0):
+                continue
+            # ratio_rect：归一化比例 bbox
+            el.ratio_rect = list(rect_to_ratio(el.bounding_rect, window_size))
+            # offset_from：X/Y 轴分离偏移
+            el.offset_from = InspectorAgent._compute_uia_offset_from(
+                el.bounding_rect, all_pool, el.name
+            )
+            count += 1
+        if count:
+            logger.info("UIA 坐标归一化: %d 个元素（ratio_rect + offset_from）", count)
+        return count
+
+    @staticmethod
+    def _compute_uia_offset_from(
+        bbox: tuple[int, int, int, int],
+        all_elements: list[dict],
+        self_name: str,
+    ) -> Optional[dict]:
+        """计算 bbox 中心相对于参照锚点的 X/Y 轴分离偏移（与 learning.py 同口径）。
+
+        X 轴：优先选目标左侧最近锚点；Y 轴：优先选目标上方最近锚点。
+        无合适参照时回退窗口左上角。
+        """
+        cx = bbox[0] + bbox[2] // 2
+        cy = bbox[1] + bbox[3] // 2
+
+        candidates = [e for e in all_elements
+                      if e.get("name") and e["name"] != self_name]
+        if not candidates:
+            return {"ref": "__window_top_left__", "dx": cx, "dy": cy}
+
+        # ── X 轴参照：选目标左侧 X 最大的锚点 ──
+        left_refs = [e for e in candidates
+                     if (e["bbox"][0] + e["bbox"][2] // 2) < bbox[0]]
+        if left_refs:
+            x_ref = max(left_refs,
+                        key=lambda e: e["bbox"][0] + e["bbox"][2] // 2)
+        else:
+            x_ref = min(candidates,
+                        key=lambda e: e["bbox"][0] + e["bbox"][2] // 2)
+        x_ref_cx = x_ref["bbox"][0] + x_ref["bbox"][2] // 2
+
+        # ── Y 轴参照：选目标上方 Y 最大的锚点 ──
+        top_refs = [e for e in candidates
+                    if (e["bbox"][1] + e["bbox"][3] // 2) < bbox[1]]
+        if top_refs:
+            y_ref = max(top_refs,
+                        key=lambda e: e["bbox"][1] + e["bbox"][3] // 2)
+        else:
+            y_ref = min(candidates,
+                        key=lambda e: e["bbox"][1] + e["bbox"][3] // 2)
+        y_ref_cy = y_ref["bbox"][1] + y_ref["bbox"][3] // 2
+
+        return {
+            "x": {"ref": x_ref["name"], "dx": cx - x_ref_cx},
+            "y": {"ref": y_ref["name"], "dy": cy - y_ref_cy},
+        }
+
+    # ── v1.8 改进 C：结构拓扑签名（DPI 不变辅助匹配，docs/20 §9.5）──
+
+    @staticmethod
+    def _compute_structural_signatures(elements: list[UIAElement], k: int = 5) -> int:
+        """为所有有效 UIA 元素计算结构拓扑签名。
+
+        签名描述目标元素与最近邻 k 个元素的空间关系（方位、距离比、类型），
+        对 DPI 缩放不变（仅依赖归一化距离比和角度），辅助 anchor_signature
+        在跨 DPI 场景下的匹配。
+
+        Returns: 已计算签名的元素数量
+        """
+        from deskpilot.perception.pixel_locator import compute_structural_signature
+
+        # 构建全局 bbox+类型列表（含所有有效元素）
+        all_bboxes: list[tuple[tuple[int, int, int, int], str]] = [
+            (el.bounding_rect, el.control_type)
+            for el in elements
+            if el.bounding_rect != (0, 0, 0, 0)
+        ]
+        if len(all_bboxes) < 2:
+            return 0
+
+        count = 0
+        for el in elements:
+            if el.bounding_rect == (0, 0, 0, 0):
+                continue
+            sig = compute_structural_signature(el.bounding_rect, all_bboxes, k)
+            if sig:
+                el.structural_sig = sig
+                count += 1
+        if count:
+            logger.info("结构拓扑签名: %d 个元素（k=%d）", count, k)
+        return count
+
     def _calibration(self, hwnd: int) -> CalibrationInfo:
         try:
             left, top, right, bot = self.window_manager.get_client_rect(hwnd)
@@ -957,6 +1284,431 @@ class InspectorAgent:
             logger.warning("deep 探查整体异常降级: %s", e)
             return []
 
+    # ── v1.6 增强探查（PTrade 完整探查方案）──────────────────────
+
+    def _scroll_explore(self, hwnd: int,
+                        base_elements: list[UIAElement]) -> tuple[list[UIAElement], bool]:
+        """滚动探查：对可滚动区域执行滚轮操作，发现新元素后合并。
+
+        策略：发送 PageDown 键滚动内容区，每次滚动后重新扫描，
+        将新出现的元素名合并到结果中。最多滚动 scroll_explore_steps 步。
+        结束后恢复初始滚动位置（Ctrl+Home）。
+        Returns: (新增元素列表, 是否已执行)
+        """
+        settings = self._settings()
+        if not settings.scroll_explore_enabled:
+            return [], False
+        try:
+            import uiautomation as auto
+        except ImportError:
+            return [], False
+        if not self._window_alive(hwnd):
+            return [], False
+        max_steps = settings.scroll_explore_steps
+        settle = settings.scroll_explore_settle
+        base_names = {(el.name or "") for el in base_elements if el.name}
+        new_elements: list[UIAElement] = []
+        seen_names: set[str] = set(base_names)
+        try:
+            for step in range(max_steps):
+                # 发送 PageDown 滚动内容区
+                auto.SendKeys("{PageDown}")
+                self._sleep(settle)
+                if not self._window_alive(hwnd):
+                    break
+                page_els, _ = self._scan_sync(hwnd)
+                step_new = 0
+                for el in page_els:
+                    name = el.name or ""
+                    if name and name not in seen_names:
+                        seen_names.add(name)
+                        new_elements.append(el)
+                        step_new += 1
+                logger.debug("滚动探查第 %d 步：新增 %d 个元素", step + 1, step_new)
+                # 连续两步无新元素 → 已到底部，提前结束
+                if step_new == 0 and step >= 1:
+                    break
+            # 恢复初始滚动位置
+            auto.SendKeys("^{Home}")
+            self._sleep(settle)
+            logger.info("滚动探查完成：新增 %d 个元素（%d 步）",
+                        len(new_elements), max_steps)
+        except Exception as e:
+            logger.warning("滚动探查异常降级: %s", e)
+        return new_elements, True
+
+    def _context_menu_explore(self, hwnd: int,
+                               base_elements: list[UIAElement]) -> tuple[list[ContextMenuItem], bool]:
+        """右键菜单探查：对关键元素区域发送右键，采集弹出菜单项。
+
+        v1.7 增强：
+        - 内容感知：优先选取有实际内容的区域（非纯背景），避免空区域右键无菜单
+        - OCR 兜底：UIA 无法检测菜单时，记录视觉检测到的菜单弹出区域
+        Returns: (右键菜单项列表, 是否已执行)
+        """
+        settings = self._settings()
+        if not settings.context_menu_explore_enabled:
+            return [], False
+        try:
+            import uiautomation as auto
+            import win32api
+            import win32gui
+        except ImportError:
+            return [], False
+        if not self._window_alive(hwnd):
+            return [], False
+        max_targets = settings.context_menu_max_targets
+        # 选取右键探查目标：Button/ListItem/DataItem 等非外壳层元素
+        target_types = {"Button", "ListItem", "DataItem", "Edit",
+                        "ToggleButton", "MenuItem"}
+        candidates = [el for el in base_elements
+                      if el.control_type in target_types
+                      and el.bounding_rect != (0, 0, 0, 0)]
+        # ─ v1.7 经验 #7：内容感知排序 ──
+        # 优先内容区（y 在 60~1100 之间，x > 50），按 Y 排序
+        content_candidates = [
+            el for el in candidates
+            if 60 < el.bounding_rect[1] < 1100 and el.bounding_rect[0] > 50
+        ]
+        content_candidates.sort(key=lambda e: e.bounding_rect[1])
+        # 补充非内容区目标（工具栏等）
+        other_candidates = [el for el in candidates if el not in content_candidates]
+        candidates = (content_candidates + other_candidates)[:max_targets]
+        if not candidates:
+            return [], False
+        menus: list[ContextMenuItem] = []
+        seen_labels: set[str] = set()
+        # 获取客户区左上角屏幕坐标（用于坐标换算）
+        try:
+            left, top = win32gui.ClientToScreen(hwnd, (0, 0))
+        except Exception:
+            left, top = 0, 0
+        for el in candidates:
+            if not self._window_alive(hwnd):
+                break
+            cx, cy, cw, ch = el.bounding_rect
+            # 客户区坐标 → 屏幕坐标
+            sx, sy = left + cx + cw // 2, top + cy + ch // 2
+            trigger_name = el.name or el.fallback_id
+            try:
+                # 发送右键点击
+                win32api.SetCursorPos((sx, sy))
+                self._sleep(0.1)
+                win32api.mouse_event(0x0008, sx, sy, 0, 0)  # RIGHTDOWN
+                self._sleep(0.05)
+                win32api.mouse_event(0x0010, sx, sy, 0, 0)  # RIGHTUP
+                self._sleep(0.5)  # 增加等待时间，给自绘菜单更多渲染时间
+                # 采集弹出菜单
+                root = auto.GetRootControl()
+                menu_found = False
+                for popup in self._find_menus_in(root, auto, deep=False):
+                    menu_found = True
+                    try:
+                        for child in popup.GetChildren():
+                            if self._ct(child) == "MenuItem":
+                                label = (child.Name or "").strip()
+                                if not label or label in seen_labels:
+                                    continue
+                                seen_labels.add(label)
+                                accel = ""
+                                try:
+                                    accel = child.AcceleratorKey or ""
+                                except Exception:
+                                    pass
+                                shortcut = self.parse_shortcut(accel) or \
+                                    self.parse_shortcut_from_name(label)
+                                menus.append(ContextMenuItem(
+                                    label=self.clean_menu_name(label),
+                                    shortcut=shortcut,
+                                    path=[trigger_name,
+                                          self.clean_menu_name(label)],
+                                    trigger_element=trigger_name,
+                                    source="uia",
+                                ))
+                    except Exception:
+                        continue
+                # ── v1.7 经验 #8：OCR 兜底 ──
+                # UIA 未找到菜单，但记录为视觉检测到的菜单区域
+                if not menu_found:
+                    # 记录为未解析菜单（供后续 OCR 或人工标定）
+                    menus.append(ContextMenuItem(
+                        label=f"[未解析菜单]",
+                        path=[trigger_name],
+                        trigger_element=trigger_name,
+                        source="ocr",
+                        ocr_confidence=0.0,
+                        menu_bbox=(cx, cy, cw, ch),
+                    ))
+                # 关闭右键菜单
+                auto.SendKeys("{Esc}")
+                self._sleep(0.2)
+            except Exception as e:
+                logger.debug("右键探查 [%s] 异常: %s", trigger_name, e)
+                try:
+                    auto.SendKeys("{Esc}")
+                except Exception:
+                    pass
+                self._sleep(0.1)
+        # 过滤掉纯占位的未解析菜单（仅保留有实际菜单项的）
+        # 但保留 menu_bbox 记录供后续 OCR 处理
+        logger.info("右键菜单探查完成：%d 个菜单项（%d 个目标）",
+                    len([m for m in menus if m.source == "uia"]), len(candidates))
+        return menus, True
+
+    def _dialog_explore(self, hwnd: int,
+                        base_elements: list[UIAElement]) -> tuple[list[DialogElement], bool]:
+        """对话框探查：点击可能触发对话框的按钮，采集对话框内元素后关闭。
+
+        策略：选取名称含「设置/导入/导出/新建/关于/选项/配置」等的 Button，
+        点击后检测是否新增顶层窗口（C04 同源），若有则扫描其元素，
+        然后关闭对话框（Alt+F4 或关闭按钮）。最多探查 dialog_explore_max_triggers 个。
+        Returns: (对话框元素列表, 是否已执行)
+        """
+        settings = self._settings()
+        if not settings.dialog_explore_enabled:
+            return [], False
+        try:
+            import uiautomation as auto
+            import win32api
+            import win32gui
+            import win32con
+        except ImportError:
+            return [], False
+        if not self._window_alive(hwnd):
+            return [], False
+        max_triggers = settings.dialog_explore_max_triggers
+        timeout = settings.dialog_explore_timeout
+        # 筛选可能触发对话框的按钮
+        dialog_keywords = {"设置", "导入", "导出", "新建", "关于", "选项",
+                           "配置", "属性", "首选项", "偏好", "管理", "模板",
+                           "查找", "替换", "打开", "另存", "打印", "连接"}
+        candidates = [el for el in base_elements
+                      if el.control_type in ("Button", "MenuItem")
+                      and el.name
+                      and any(kw in el.name for kw in dialog_keywords)]
+        candidates = candidates[:max_triggers]
+        if not candidates:
+            return [], False
+        dialog_els: list[DialogElement] = []
+        pid = self._process_id_of(hwnd)
+        # 获取客户区坐标换算参数
+        try:
+            left, top = win32gui.ClientToScreen(hwnd, (0, 0))
+        except Exception:
+            left, top = 0, 0
+        for el in candidates:
+            if not self._window_alive(hwnd):
+                break
+            trigger_name = el.name or ""
+            windows_before = self._process_window_set(pid)
+            cx, cy, cw, ch = el.bounding_rect
+            sx, sy = left + cx + cw // 2, top + cy + ch // 2
+            try:
+                # 点击按钮
+                win32api.SetCursorPos((sx, sy))
+                self._sleep(0.1)
+                win32api.mouse_event(0x0002, sx, sy, 0, 0)  # LEFTDOWN
+                self._sleep(0.05)
+                win32api.mouse_event(0x0004, sx, sy, 0, 0)  # LEFTUP
+                self._sleep(timeout)
+                # 检测是否新增窗口
+                windows_after = self._process_window_set(pid)
+                new_hwnds = windows_after - windows_before
+                if new_hwnds:
+                    for new_h in new_hwnds:
+                        try:
+                            title = win32gui.GetWindowText(new_h)
+                            # 扫描对话框元素
+                            root = auto.ControlFromHandle(new_h)
+                            for child in root.GetChildren():
+                                self._collect_dialog_elements(
+                                    child, title, trigger_name, dialog_els, depth=0)
+                        except Exception:
+                            continue
+                        # 关闭对话框
+                        try:
+                            win32gui.PostMessage(new_h, win32con.WM_CLOSE, 0, 0)
+                        except Exception:
+                            auto.SendKeys("{Esc}")
+                        self._sleep(0.3)
+                else:
+                    # 未检测到新窗口，可能是在窗口内的面板展开
+                    # 尝试 Esc 关闭
+                    auto.SendKeys("{Esc}")
+                    self._sleep(0.2)
+            except Exception as e:
+                logger.debug("对话框探查 [%s] 异常: %s", trigger_name, e)
+                try:
+                    auto.SendKeys("{Esc}")
+                except Exception:
+                    pass
+                self._sleep(0.2)
+        logger.info("对话框探查完成：%d 个元素（%d 个触发按钮）",
+                    len(dialog_els), len(candidates))
+        return dialog_els, True
+
+    def _collect_dialog_elements(self, control, dialog_title: str,
+                                 trigger_button: str,
+                                 result: list[DialogElement],
+                                 depth: int) -> None:
+        """递归采集对话框内的交互元素"""
+        if depth > 6:
+            return
+        try:
+            import uiautomation as auto
+
+            ct = self._ct(control)
+            name = control.Name or ""
+            # 只采集有交互意义的控件类型
+            interactive_types = {"Button", "Edit", "ComboBox", "CheckBox",
+                                 "RadioButton", "TabItem", "ListItem",
+                                 "Spinner", "Slider"}
+            if ct in interactive_types and name:
+                try:
+                    rect = control.BoundingRectangle
+                    bbox = (rect.left, rect.top,
+                            rect.right - rect.left, rect.bottom - rect.top)
+                except Exception:
+                    bbox = (0, 0, 0, 0)
+                result.append(DialogElement(
+                    dialog_title=dialog_title,
+                    element_name=name,
+                    control_type=ct,
+                    bounding_rect=bbox,
+                    trigger_button=trigger_button,
+                ))
+            for child in control.GetChildren():
+                self._collect_dialog_elements(
+                    child, dialog_title, trigger_button, result, depth + 1)
+        except Exception:
+            pass
+
+    def _multi_state_inspect(self, hwnd: int,
+                             base_elements: list[UIAElement]) -> list[StateVariant]:
+        """多状态探查：在 deep 探查基础上，对每个标签页尝试触发状态变化并记录。
+
+        策略：对每个标签页，记录初始元素集，然后尝试点击页内按钮触发状态变化，
+        再次扫描记录新增元素，最后恢复初始状态。
+        当前实现为记录 deep 探查的页快照信息作为状态变体。
+        Returns: 状态变体列表
+        """
+        settings = self._settings()
+        if not settings.multi_state_inspect_enabled:
+            return []
+        # 多状态探查依赖 deep 探查的页快照数据
+        # 此处将 page_snapshots 转化为 StateVariant 格式
+        variants: list[StateVariant] = []
+        try:
+            import uiautomation as auto
+        except ImportError:
+            return variants
+        if not self._window_alive(hwnd):
+            return variants
+        try:
+            root = auto.ControlFromHandle(hwnd)
+            tab_control = root.Control(
+                ControlType=auto.ControlType.TabControl, searchDepth=6)
+            if not tab_control.Exists(1, 0.1):
+                return variants
+            items = [c for c in tab_control.GetChildren()
+                     if self._ct(c) == "TabItem"][:8]
+            if len(items) < 2:
+                return variants
+            base_names = {(el.name or "") for el in base_elements if el.name}
+            for i, item in enumerate(items):
+                pattern = None
+                try:
+                    pattern = item.GetPattern(
+                        auto.PatternId.SelectionItemPattern)
+                except Exception:
+                    continue
+                if pattern is None:
+                    continue
+                try:
+                    pattern.Select()
+                    self._sleep(0.5)
+                    if not self._window_alive(hwnd):
+                        break
+                    page_els, _ = self._scan_sync(hwnd)
+                    new_names = sorted(
+                        {(e.name or "") for e in page_els
+                         if e.name and e.name not in base_names})[:30]
+                    tab_name = item.Name or f"Tab_{i}"
+                    # 类名标签页提取语义名
+                    if "." in tab_name and " " not in tab_name:
+                        tab_name = f"Page_{i}"
+                    variants.append(StateVariant(
+                        state_name=f"{tab_name}-default",
+                        page_context=tab_name,
+                        new_element_names=new_names,
+                        element_count=len(page_els),
+                    ))
+                except Exception as e:
+                    logger.debug("多状态探查第 %d 页异常: %s", i, e)
+            logger.info("多状态探查完成：%d 个状态变体", len(variants))
+        except Exception as e:
+            logger.warning("多状态探查整体异常降级: %s", e)
+        return variants
+
+    def _auxiliary_window_inspect(self, main_hwnd: int,
+                                  auxiliary: list[dict]
+                                  ) -> tuple[list[UIAElement], bool]:
+        """辅助窗口增量探查：对同进程的辅助窗口做完整 UIA 扫描。
+
+        对 auxiliary_windows 中记录的每个辅助窗口，尝试定位句柄并扫描，
+        将新元素合并到主 Profile。跳过 WinUI 视觉桥（SiteBridge/PopupWindow）。
+        Returns: (新增元素列表, 是否已执行)
+        """
+        settings = self._settings()
+        if not settings.auxiliary_window_inspect_enabled:
+            return [], False
+        if not auxiliary:
+            return [], False
+        try:
+            import win32gui
+            import win32process
+        except ImportError:
+            return [], False
+        main_pid = self._process_id_of(main_hwnd)
+        if not main_pid:
+            return [], False
+        new_elements: list[UIAElement] = []
+        # 枚举同进程的所有可见顶层窗口
+        aux_hwnds: list[int] = []
+        try:
+            def cb(hwnd: int, _extra) -> bool:
+                if hwnd != main_hwnd and win32gui.IsWindowVisible(hwnd):
+                    cls = win32gui.GetClassName(hwnd)
+                    if "SiteBridge" not in cls and "PopupWindow" not in cls:
+                        _, w_pid = win32process.GetWindowThreadProcessId(hwnd)
+                        if w_pid == main_pid:
+                            aux_hwnds.append(hwnd)
+                return True
+            win32gui.EnumWindows(cb, None)
+        except Exception:
+            pass
+        for aux_h in aux_hwnds:
+            try:
+                els, _ = self._scan_sync(aux_h)
+                if els:
+                    # 为辅助窗口元素添加来源标记
+                    for el in els:
+                        el.source = "uia"
+                        if not el.page_context:
+                            try:
+                                title = win32gui.GetWindowText(aux_h)
+                                el.page_context = f"aux:{title[:20]}" if title else "aux"
+                            except Exception:
+                                el.page_context = "aux"
+                    new_elements.extend(els)
+                    logger.info("辅助窗口探查: %s → %d 个元素",
+                                win32gui.GetWindowText(aux_h)[:30], len(els))
+            except Exception as e:
+                logger.debug("辅助窗口探查异常: %s", e)
+        logger.info("辅助窗口增量探查完成：%d 个新元素（%d 个窗口）",
+                    len(new_elements), len(aux_hwnds))
+        return new_elements, True
+
     def _scan_sync(self, hwnd: int) -> tuple[list[UIAElement], list[dict]]:
         """同步扫描包装（工作线程内避免嵌套事件循环）：scan_with_meta 是协程，
         此处用新建事件循环运行；失败返回空。"""
@@ -1065,3 +1817,58 @@ class InspectorAgent:
         import time
 
         time.sleep(seconds)
+
+    # ── v1.7 经验落地（PTrade 实操）────────────────────────────────
+
+    @staticmethod
+    def _detect_render_tier(uia_count: int, content_count: int,
+                            content_density: float) -> str:
+        """v1.7 经验 #1：根据 UIA 元素数自动判定 UI 渲染层级。
+
+        判定逻辑：
+        - uia_rich：UIA 元素充足（≥50），标准 Win32/WPF/WinUI 应用
+        - hybrid：UIA 元素中等（10~49），混合 UI（部分自绘）
+        - self_drawn：UIA 元素稀少（<10），纯自绘 GUI（Qt/Electron/CEF）
+        """
+        if uia_count >= 50:
+            return "uia_rich"
+        elif uia_count >= 10:
+            return "hybrid"
+        else:
+            return "self_drawn"
+
+    @staticmethod
+    def _auto_semantic_tag(el: UIAElement) -> str:
+        """v1.7 经验 #4：基于元素名 + bbox 位置 + 控件类型自动生成语义标签。
+
+        规则引擎（无需 LLM），格式：区域/类型
+        区域：顶栏/底栏/左侧栏/内容区
+        类型：Tab/按钮/输入框/下拉框/开关/文本/列表项/菜单项
+        """
+        name = el.name or ""
+        ct = el.control_type or ""
+        bbox = el.bounding_rect
+        x, y = bbox[0], bbox[1] if len(bbox) >= 2 else 0
+
+        # 位置区域推断
+        if y < 60:
+            zone = "顶栏"
+        elif y > 1100:
+            zone = "底栏"
+        elif x < 50:
+            zone = "左侧栏"
+        else:
+            zone = "内容区"
+
+        # 控件类型中文映射
+        type_map = {
+            "Tab": "Tab", "TabItem": "Tab",
+            "Button": "按钮", "ToggleButton": "开关",
+            "TextBox": "输入框", "Edit": "输入框",
+            "ComboBox": "下拉框", "RadioButton": "单选",
+            "Text": "文本", "ListItem": "列表项",
+            "DataItem": "数据项", "MenuItem": "菜单项",
+        }
+        type_cn = type_map.get(ct, ct)
+
+        return f"{zone}/{type_cn}"

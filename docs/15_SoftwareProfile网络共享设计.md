@@ -98,9 +98,16 @@ get_by_app_name(app)
 
 ---
 
-## 7. 后续演进（非本期）
+## 7. 后续演进（docs/18 社区共建实施方案）
 
-1. **Registry 服务化**：FastAPI + 对象存储，支持账号与审核；客户端仅换 `LocalDirRegistry` 实现
-2. **信誉分闭环**：复用成功/失败反馈上报，`download_count → success_rate` 参与检索排序（经验沉淀层的网络化延伸）
-3. **分片 Bundle**：layout 2.0 的 .dpp 打包格式与分发
-4. **发布者签名**：ed25519 签名 + 官方白名单，`require_signature` 配置
+| 阶段 | 状态 | 说明 |
+|------|------|------|
+| M1 增强脱敏（9 维度） | ✅ 已实现 | sanitize_for_publish + 动作白名单 + 元素上限 |
+| M2 GitHub Registry | ✅ 已实现 | RegistryBackend Protocol + GitHubRegistry + 多后端路由 + CLI --community |
+| M3 反馈机制 | ✅ 已实现 | ProfileFeedbackTracker + deskpilot feedback CLI + JSONL 本地统计 |
+| M4 签名验证 | ✅ 已实现 | ed25519 签名/验签 + ManifestEntry.signature + require_signature + 下载侧验签 |
+| M5 HTTP Registry | ✅ 已实现 | HTTPRegistry 客户端 + FastAPI 服务端 + CLI registry-serve + 5 API 端点 |
+| M6 信誉体系 | ✅ 已实现 | ManifestEntry 信誉字段 + search 排序融入 + 反馈闭环同步 + 贡献者排行榜 + CLI reputation |
+| M7 生态打通 | ✅ 已实现 | profile_to_skill_md 转换器 + MCP skill_export/skill_list + CLI export-skill |
+
+详见 →[18_SoftwareProfile社区共建实施方案](./18_SoftwareProfile社区共建实施方案.md)（§8 端到端协作流程全景）

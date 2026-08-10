@@ -185,7 +185,34 @@ class BatchRunner:
         if offset_from and "xy" not in params:
             xy = self._resolve_offset(offset_from, profile)
             if xy is not None:
-                params["xy"] = list(xy)
+                cx, cy = xy
+                # v1.5.2: per-axis 降级——缺失轴由 ratio_xy 或原始 xy 补全
+                if cx is None or cy is None:
+                    fallback_x, fallback_y = None, None
+                    # 尝试 ratio_xy 补全缺失轴
+                    ratio_xy_for_offset = params.get("ratio_xy") or step.get("ratio_xy")
+                    if ratio_xy_for_offset:
+                        ratio_xy_val = self._resolve_ratio(ratio_xy_for_offset, profile)
+                        if ratio_xy_val:
+                            if cx is None:
+                                fallback_x = ratio_xy_val[0]
+                            if cy is None:
+                                fallback_y = ratio_xy_val[1]
+                    # 尝试原始 xy 补全缺失轴
+                    orig_xy = params.get("xy") or step.get("xy")
+                    if orig_xy and isinstance(orig_xy, (list, tuple)) and len(orig_xy) == 2:
+                        if cx is None and fallback_x is None:
+                            fallback_x = orig_xy[0]
+                        if cy is None and fallback_y is None:
+                            fallback_y = orig_xy[1]
+                    cx = cx if cx is not None else (fallback_x if fallback_x is not None else 0)
+                    cy = cy if cy is not None else (fallback_y if fallback_y is not None else 0)
+                    if cx is None or cy is None:
+                        pass  # 仍无法补全，不设置 xy
+                    else:
+                        params["xy"] = [cx, cy]
+                else:
+                    params["xy"] = [cx, cy]
 
         # v1.5: ratio_xy 归一化坐标换算（docs/17 §3.2）
         ratio_xy = params.pop("ratio_xy", None)
@@ -209,13 +236,16 @@ class BatchRunner:
             self._last_resolve_error = f"步骤非法: {e}"
             return None
 
-    def _resolve_offset(self, offset_from: dict, profile) -> Optional[tuple[int, int]]:
-        """offset_from 解析：参照锚点 relocate + 偏移（v1.5.1 X/Y 轴分离）。
+    def _resolve_offset(self, offset_from: dict, profile):
+        """offset_from 解析：参照锚点 relocate + 偏移（v1.5.2 per-axis 降级）。
 
         支持两种格式：
         - 新格式（per-axis）: {"x": {"ref": "A", "dx": 100}, "y": {"ref": "B", "dy": 200}}
         - 旧格式（兼容）:    {"ref": "A", "dx": 100, "dy": 200}
         X/Y 轴可使用不同参照锚点（如文件面板宽度变化时，X 参照面板边界，Y 参照工具栏）。
+
+        返回 (cx, cy) 元组，单轴失败时该轴为 None（调用方负责补全）。
+        双轴均失败或 profile 不可用时返回 None。
         """
         if not profile:
             return None
@@ -231,18 +261,24 @@ class BatchRunner:
             dy = y_spec.get("dy", 0)
 
             # X 轴：解析参照锚点 → 取 X 中心 + 偏移
+            cx = None
             x_el = self._find_anchor(profile, x_ref_name) if x_ref_name else None
-            if x_el is None:
-                return None
-            rx, ry, rw, rh = x_el.bounding_rect
-            cx = rx + rw // 2 + dx
+            if x_el is not None:
+                rx, ry, rw, rh = x_el.bounding_rect
+                cx = rx + rw // 2 + dx
+            else:
+                logger.warning("offset_from X 轴参照缺失: ref=%s", x_ref_name)
 
             # Y 轴：解析参照锚点 → 取 Y 中心 + 偏移
+            cy = None
             y_el = self._find_anchor(profile, y_ref_name) if y_ref_name else None
-            if y_el is None:
-                return None
-            cy = y_el.bounding_rect[1] + y_el.bounding_rect[3] // 2 + dy
+            if y_el is not None:
+                cy = y_el.bounding_rect[1] + y_el.bounding_rect[3] // 2 + dy
+            else:
+                logger.warning("offset_from Y 轴参照缺失: ref=%s", y_ref_name)
 
+            if cx is None and cy is None:
+                return None  # 双轴均失败
             return (cx, cy)
         else:
             # ── 旧格式：统一参照锚点 ──

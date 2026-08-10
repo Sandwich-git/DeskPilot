@@ -79,7 +79,12 @@ class SoftwareProfileStore:
 
         分片路由（docs/14 §7.1 审查 M1）：同名分片目录存在时写 core，
         不允许写回单文件造成双份数据发散。
+        v1.7 增强：保存前执行去重守卫。
         """
+        # ── v1.7 去重守卫 ─
+        from deskpilot.profile.merger import _dedup_elements
+        _dedup_elements(profile)
+
         if (self.cache_dir / _sanitize_name(profile.app_name.strip())).is_dir():
             from deskpilot.profile.sharding import ShardedProfileStore
             sharded = ShardedProfileStore(cache_dir=str(self.cache_dir),
@@ -183,25 +188,34 @@ class SoftwareProfileStore:
         return (now - inspected).total_seconds() < self.ttl_seconds
 
     async def _fetch_remote(self, app_name: str) -> Optional[SoftwareProfile]:
-        """L3 远程社区共享（docs/15 最小闭环）：本地目录模拟注册表实现
+        """L3 远程社区共享（docs/15 + docs/18 多后端路由）。
 
-        链路：按 process_name/app_name 检索 manifest → sha256 完整性校验 →
-        schema 兼容判定（C07）→ 安全处置（来源降权，docs/15 §4）→
-        落盘 L2 供后续命中。任何失败均静默返回 None，回退本地探查链路。
+        按 registry_backend 配置分发到 LocalDirRegistry / GitHubRegistry。
+        链路：检索 manifest → sha256 完整性校验 → ed25519 验签（M4）→
+        schema 兼容判定 → 安全处置（来源降权 + 动作白名单 + 元素上限）→ 落盘 L2。
+        任何失败均静默返回 None，回退本地探查链路。
         """
         settings = get_settings()
         if not settings.registry_enabled:
             return None
         try:
-            from deskpilot.profile.registry import LocalDirRegistry, secure_remote_profile
+            from deskpilot.profile.registry import (
+                get_registry_backend,
+                secure_remote_profile,
+            )
+            from deskpilot.profile.signing import verify_or_reject
 
-            registry = LocalDirRegistry()
+            registry = get_registry_backend()
             entry = registry.search(app_name)
             if entry is None:
                 return None
             payload = registry.download(entry)
             if payload is None:
                 return None  # sha256 校验失败/文件缺失，视为未命中
+            # M4 验签：require_signature=True 时未签名/验签失败拒绝加载
+            if not verify_or_reject(payload, entry.signature or None):
+                logger.warning("L3 远程 Profile 验签失败，拒绝加载: %s", app_name)
+                return None
             profile = SoftwareProfile.model_validate_json(payload)
             if not profile.is_schema_compatible:
                 logger.warning("L3 远程 Profile schema 不兼容（%s），回退本地探查: %s",
@@ -210,8 +224,9 @@ class SoftwareProfileStore:
             profile = secure_remote_profile(profile)
             profile.inspected_at = datetime.now()  # 下载时刻为 TTL 基准
             await self.save(profile)  # 落盘 L1/L2，后续访问直接命中
-            logger.info("L3 命中：已下载社区 Profile %s rev=%d（revision=%d）",
-                        profile.app_name, entry.profile_revision, entry.profile_revision)
+            logger.info("L3 命中：已下载社区 Profile %s rev=%d（backend=%s, signed=%s）",
+                        profile.app_name, entry.profile_revision,
+                        type(registry).__name__, bool(entry.signature))
             return profile
         except Exception as e:
             logger.warning("L3 拉取失败（回退本地探查）: %s", e)
