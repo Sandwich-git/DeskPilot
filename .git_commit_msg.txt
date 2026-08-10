@@ -1,9 +1,0 @@
-fix: 开源审计修复——占位邮箱/URL 替换 + 临时文件清理
-
-- 修复 CODE_OF_CONDUCT.md 占位邮箱 → jileilight@outlook.com
-- 修复 README.md 安全联系邮箱显示文本
-- 修复 .github/profiles-repo-templates/validate.yml 4 处占位 URL → Sandwich-git/DeskPilot
-- 移除 scripts/tmp_timer.tick 临时文件
-- pyproject.toml 新增 [registry] 可选依赖组（fastapi + uvicorn）
-- .gitignore 新增 scripts/tmp_* 排除规则
-- README 更新可选依赖说明

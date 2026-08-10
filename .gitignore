@@ -50,3 +50,4 @@ Desktop.ini
 
 # ===== 临时 Markdown 文件 =====
 tmp_*.md
+.git_commit_msg.txt
