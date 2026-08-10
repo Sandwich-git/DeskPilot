@@ -179,3 +179,36 @@ async def test_no_scanner_unknown_app_still_empty():
         .handle_incomplete_profile("完全无关xyz", Observation())
     assert path.steps == []
     assert path.method == ""
+
+
+# ── v2.0 缺口 4：覆盖度评分结果缓存 ────────────────────────────────
+
+
+def test_degradation_completeness_cached():
+    """缺口 4：同一 intent 第二次调用应命中缓存，不重复遍历 Profile"""
+    strategy = _strategy()
+    # 首次调用
+    result1 = strategy.check_profile_completeness("保存")
+    assert result1 == 1.0  # 快捷键命中
+    # 缓存应已填充
+    assert "保存" in strategy._completeness_cache
+    assert strategy._completeness_cache["保存"] == 1.0
+    # 第二次调用应返回缓存值
+    result2 = strategy.check_profile_completeness("保存")
+    assert result2 == 1.0
+
+
+def test_degradation_completeness_cache_different_intents():
+    """缺口 4：不同 intent 分别缓存"""
+    strategy = _strategy()
+    # 快捷键命中
+    r1 = strategy.check_profile_completeness("保存")
+    assert r1 == 1.0
+    # 元素直点
+    r2 = strategy.check_profile_completeness("关于")
+    assert r2 == 0.8
+    # 未命中
+    r3 = strategy.check_profile_completeness("完全无关xyz")
+    assert r3 < 0.5
+    # 三个 intent 均有缓存
+    assert len(strategy._completeness_cache) == 3

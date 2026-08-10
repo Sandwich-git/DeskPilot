@@ -36,7 +36,7 @@ class FakePerception:
     async def quick_observe(self, hwnd):
         return Observation(layer="L0", elements=[], hwnd=hwnd or 0)
 
-    async def decide(self, observation, task, history):
+    async def decide(self, observation, task, history, profile_context=""):
         if self.decide_error:
             raise self.decide_error
         return Action(type=ActionType.CLICK, target="按钮")

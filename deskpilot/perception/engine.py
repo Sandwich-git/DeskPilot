@@ -122,9 +122,13 @@ class PerceptionEngine:
     # ── L3 决策 ─────────────────────────────────────────────────────
 
     async def decide(
-        self, observation: Observation, task: Task, history: list[StepRecord]
+        self, observation: Observation, task: Task, history: list[StepRecord],
+        profile_context: str = "",
     ) -> DecisionOutput:
-        """L3 LLM 单次决策（docs/01 §3.1 decide；host_reuse 模式抛 LLMUnavailableError）"""
+        """L3 LLM 单次决策（docs/01 §3.1 decide；host_reuse 模式抛 LLMUnavailableError）
+
+        v2.0 缺口 5：新增 profile_context 参数，有 Profile 时注入快捷键/经验路径信息。
+        """
         client = self.llm or LLMClient()
         self.llm = client
 
@@ -143,6 +147,7 @@ class PerceptionEngine:
             goal=task.current_goal or task.description,
             history=history_desc,
             elements=elements_desc,
+            profile_context=profile_context,
         )
 
         if observation.screenshot:

@@ -113,12 +113,20 @@ class WindowManager:
         key_process = (process_name or app_name).lower()
         results: list[WindowInfo] = []
 
-        # 键 1：进程名
+        # 键 1：进程名（含 .exe 后缀无关匹配，兼容 UWP 应用 psutil 返回差异）
         if key_process:
+            stem_key = key_process[:-4] if key_process.endswith(".exe") else key_process
             for w in candidates:
                 pname = w.process_name.lower()
                 if pname == key_process or pname.startswith(key_process) or key_process in pname:
                     results.append(w)
+            # 后缀无关降级：CalculatorApp.exe 匹配 CalculatorApp（psutil 可能省略后缀）
+            if not results and stem_key:
+                for w in candidates:
+                    pname = w.process_name.lower()
+                    stem_pname = pname[:-4] if pname.endswith(".exe") else pname
+                    if stem_pname and stem_pname == stem_key:
+                        results.append(w)
             if results:
                 return results
 

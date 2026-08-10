@@ -5,13 +5,14 @@ G3/G4 实现时填充：L3 决策 / 任务分解 / 风险判定 / 验证。
 from __future__ import annotations
 
 # L3 单次语义理解与决策（OperatorAgent 无 Profile 时；输出供 PerceptionEngine.parse_decision 解析）
+# v2.0 缺口 5：新增 {profile_context} 占位符，有 Profile 时注入快捷键/经验路径信息
 DECIDE_PROMPT = """你是 Windows 桌面操作专家。根据当前窗口截图与可交互元素列表，
 为完成任务目标输出下一步原子动作。
 
 任务目标：{goal}
 最近步骤：{history}
 可交互元素（name/control_type/shortcut）：{elements}
-
+{profile_context}
 可用动作类型：click / click_xy / type_text / press_shortcut / click_menu /
 select / toggle / expand / scroll / wait / task_complete / task_failed。
 

@@ -94,3 +94,34 @@ def test_best_candidate_title_match_beats_area(fake_window_factory):
     small.rect = (0, 0, 100, 100)
     wm = WindowManager(enumerate_fn=lambda: [big, small])
     assert wm.find_window(process_name="app.exe", title_pattern="*记事本*") == 2
+
+
+# ── v1.9 .exe 后缀无关匹配（UWP 应用进程名兼容）──
+
+
+def test_process_name_exe_suffix_match(fake_window_factory):
+    """CalculatorApp.exe 应匹配 psutil 返回的 CalculatorApp（无后缀）"""
+    win = fake_window_factory(
+        hwnd=100, title="计算器", class_name="ApplicationFrameWindow",
+        process_name="CalculatorApp")  # 无 .exe 后缀
+    wm = WindowManager(enumerate_fn=lambda: [win])
+    assert wm.find_window(process_name="CalculatorApp.exe") == 100
+
+
+def test_process_name_exe_suffix_match_reverse(fake_window_factory):
+    """进程名带 .exe 后缀的窗口应匹配不带后缀的查找键"""
+    win = fake_window_factory(
+        hwnd=200, title="计算器", class_name="ApplicationFrameWindow",
+        process_name="CalculatorApp.exe")
+    wm = WindowManager(enumerate_fn=lambda: [win])
+    # 不带后缀的查找也应命中
+    assert wm.find_window(process_name="CalculatorApp") == 200
+
+
+def test_exe_suffix_no_false_positive(fake_window_factory):
+    """后缀无关匹配不应误匹配不同进程"""
+    win = fake_window_factory(
+        hwnd=300, title="其他应用", class_name="OtherApp",
+        process_name="OtherApp")
+    wm = WindowManager(enumerate_fn=lambda: [win])
+    assert wm.find_window(process_name="CalculatorApp.exe") is None

@@ -158,3 +158,41 @@ async def test_loader_execution_returns_element(store):
 async def test_loader_execution_missing_profile_returns_none(store):
     loader = ProfileLoader(store)
     assert await loader.load_for_execution("不存在", "保存") is None
+
+
+# ── v2.0 缺口 3：list_all L1 列表缓存 ────────────────────────────────
+
+
+async def test_list_all_uses_l1_cache(store):
+    """缺口 3：首次 list_all 读磁盘，第二次直接返回缓存"""
+    await store.save(_profile("Notepad"))
+    await store.save(_profile("Calculator"))
+
+    # 首次调用（磁盘枚举）
+    profiles1 = await store.list_all()
+    assert len(profiles1) == 2
+
+    # 第二次调用应命中缓存（验证 _list_cache 已填充）
+    assert store._list_cache is not None
+    profiles2 = await store.list_all()
+    assert len(profiles2) == 2
+    # 缓存返回的是同一对象引用
+    assert profiles2 is store._list_cache
+
+
+async def test_list_all_cache_invalidated_on_save(store):
+    """缺口 3：save 后列表缓存应失效，list_all 重新读磁盘"""
+    await store.save(_profile("Notepad"))
+
+    # 填充缓存
+    profiles1 = await store.list_all()
+    assert len(profiles1) == 1
+    assert store._list_cache is not None
+
+    # save 应失效列表缓存
+    await store.save(_profile("Calculator"))
+    assert store._list_cache is None
+
+    # 重新 list_all 应重新枚举
+    profiles2 = await store.list_all()
+    assert len(profiles2) == 2

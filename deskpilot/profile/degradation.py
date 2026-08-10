@@ -39,6 +39,8 @@ class DegradationStrategy:
         self.consumer = profile_consumer
         self.scanner = scanner
         self.planner = PathPlanner(profile_consumer)
+        # v2.0 缺口 4：覆盖度评分缓存（同一任务内 intent 不变，避免重复遍历）
+        self._completeness_cache: dict[str, float] = {}
 
     async def handle_incomplete_profile(
         self, target_intent: str, current_state: Observation
@@ -68,24 +70,34 @@ class DegradationStrategy:
     def check_profile_completeness(self, target_intent: str) -> float:
         """检查 Profile 对目标操作的覆盖度（0-1）。
 
+        v2.0 缺口 4：同一 intent 结果缓存，多步任务避免重复遍历。
         目标操作维度评分：快捷键命中 1.0 > 菜单命中 0.9 > 元素直点 0.8；
         均未命中时回退 0.5 × 全局 completeness（空 Profile → 0.0）。
         """
         profile = self.consumer.profile
         if not target_intent:
             return 0.0
+        # L1 缓存快路径
+        cached = self._completeness_cache.get(target_intent)
+        if cached is not None:
+            return cached
 
         for sc in profile.known_shortcuts:
             if sc.is_available and fuzzy_match(sc.action, target_intent):
+                self._completeness_cache[target_intent] = 1.0
                 return 1.0
         for mp in profile.menu_structure:
             if mp.path and fuzzy_match(mp.path[-1], target_intent):
+                self._completeness_cache[target_intent] = 0.9
                 return 0.9
         if self.consumer.get_element_for_action(target_intent) is not None:
+            self._completeness_cache[target_intent] = 0.8
             return 0.8
 
         # 未命中任何操作入口：按全局覆盖度打折（空 Profile → 0.0）
-        return round(0.5 * profile.completeness, 3)
+        result = round(0.5 * profile.completeness, 3)
+        self._completeness_cache[target_intent] = result
+        return result
 
     def tier_of(self, completeness: float) -> str:
         """覆盖度 → 档位名（direct / supplement / realtime_scan）"""

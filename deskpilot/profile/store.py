@@ -37,6 +37,8 @@ class SoftwareProfileStore:
         self.cache_dir = Path(cache_dir or settings.profile_cache_dir).expanduser()
         self.ttl_seconds = ttl_seconds if ttl_seconds is not None else settings.profile_ttl_seconds
         self.memory_cache: dict[str, SoftwareProfile] = {}
+        # v2.0 缺口 3：list_all 的 L1 列表缓存（避免每次磁盘枚举）
+        self._list_cache: Optional[list[SoftwareProfile]] = None
 
     # ── 分层读取 ─────────────────────────────────────────────────────
 
@@ -91,8 +93,11 @@ class SoftwareProfileStore:
                                           ttl_seconds=self.ttl_seconds)
             await sharded.save_core(profile)
             self.memory_cache[profile.app_name.strip()] = profile
+            self._list_cache = None  # v2.0 缺口 3：分片路径也失效列表缓存
             return
 
+        # v2.0 缺口 3：save 时失效列表缓存
+        self._list_cache = None
         self.memory_cache[profile.app_name.strip()] = profile
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         path = self._path_for(profile.app_name)
@@ -111,9 +116,13 @@ class SoftwareProfileStore:
     async def list_all(self) -> list[SoftwareProfile]:
         """列出磁盘上所有 Profile（解析失败的跳过）
 
+        v2.0 缺口 3：L1 列表缓存快路径——首次读磁盘后缓存，save 时失效。
         分片聚合（docs/14 §7.1 审查 M1）：目录形态以 core.json 代表该应用，
         保证 manager 应用发现 / CLI list / MCP 列表不丢应用。
         """
+        # L1 列表缓存快路径
+        if self._list_cache is not None:
+            return self._list_cache
         if not self.cache_dir.exists():
             return []
         profiles: list[SoftwareProfile] = []
@@ -135,6 +144,8 @@ class SoftwareProfileStore:
             profile = self._load_from_disk(path)
             if profile is not None:
                 profiles.append(profile)
+        # 回填 L1 列表缓存
+        self._list_cache = profiles
         return profiles
 
     async def export(self, profile: SoftwareProfile, output_path: str) -> None:

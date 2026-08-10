@@ -33,6 +33,8 @@ class DeskPilotMCPServer:
 
         self.skill = skill or DeskPilotSkill()
         self._mcp = None  # FastMCP 实例（懒构建）
+        # v1.9 会话级 hwnd 缓存（避免 observe/act 反复拉起新进程）
+        self._session_hwnd_cache: dict[str, int] = {}
 
     # ── 工具注册 ─────────────────────────────────────────────────────
 
@@ -253,11 +255,15 @@ class DeskPilotMCPServer:
             if target is None:
                 return "[FAIL] 无法识别目标应用（任务文本需含应用名，或先 deskpilot_inspect）"
             try:
-                hwnd = manager.window_manager.find_window(process_name=target.process_name)
+                # v1.9 会话级缓存 + 多键降级查找（避免重复拉起进程）
+                hwnd = self._get_or_find_hwnd(manager, target_key, target)
                 if not hwnd and target.launch_command:
                     hwnd = manager.window_manager.launch_and_wait(
                         target.launch_command, process_name=target.process_name,
                         title_pattern=target.title_pattern)
+                    # 新拉起实例回填缓存
+                    if hwnd:
+                        self._session_hwnd_cache[target_key] = hwnd
             except Exception as e:
                 return f"[FAIL] 目标应用定位失败: {e}"
             if not hwnd:
@@ -298,6 +304,27 @@ class DeskPilotMCPServer:
                 "hint": "宿主 Agent 基于上述元素自行决策，"
                         "再调 deskpilot_act(action_json) 执行",
             }
+            # v1.9 Profile 融合数据（宿主可据此用元素名精确 click，无需盲打键盘）
+            if tab_profile is not None:
+                # v2.0 缺口 1：补全 interactive_element_names，宿主可直接用元素名 click
+                enabled_names = [
+                    el.name for el in tab_profile.interactive_elements
+                    if el.name and el.is_enabled
+                ][:50]
+                profile_summary = {
+                    "elements_count": len(tab_profile.interactive_elements),
+                    "completeness": tab_profile.completeness,
+                    "known_shortcuts": [
+                        {"key": s.key, "action": s.action}
+                        for s in (tab_profile.known_shortcuts or [])[:10]
+                    ],
+                    "interactive_element_names": enabled_names,
+                }
+                payload["profile_summary"] = profile_summary
+                payload["hint"] += (
+                    f"\n已有 Profile（{profile_summary['elements_count']} 个元素，"
+                    f"completeness={profile_summary['completeness']:.2f}），"
+                    "建议用元素名 click 而非盲打键盘")
             return json.dumps(payload, ensure_ascii=False)
 
         @mcp.tool()
@@ -320,9 +347,15 @@ class DeskPilotMCPServer:
             manager = skill._get_manager()
             hwnd = 0
             if target_app:
-                hwnd = (manager.window_manager.find_window(process_name=target_app)
-                        or manager.window_manager.find_window(title_pattern=f"*{target_app}*")
-                        or 0)
+                # v1.9 会话级缓存 + 多键降级查找
+                hwnd = self._get_or_find_hwnd(manager, target_app)
+            # v2.0 焦点保障：确保目标窗口在前台（键盘操作完全依赖前台窗口，
+            # 切换失败则操作必然发到错误窗口 → 硬失败）
+            if hwnd:
+                try:
+                    manager.window_manager.ensure_focus(hwnd)
+                except Exception as e:
+                    return f"[FAIL] 目标窗口焦点切换失败（操作将发送到错误窗口）: {e}"
             # v1.4（O2）宏展开升级：批形态优先（anchor_ref+locate，自绘 UI 可用），
             # 旧形态（UIA 定位）兜底
             if isinstance(raw, dict) and raw.get("type") == "macro":
@@ -360,6 +393,10 @@ class DeskPilotMCPServer:
                 return f"[FAIL] action_json 非法: {e}"
             if not await manager.operator.safety.approve(action):
                 return "[FAIL] 操作被安全护栏拒绝"
+            # v2.0 缺口 2：Profile 增强（补全 automation_id / anchor_signature / ratio_xy 等）
+            if target_app:
+                act_profile = await manager.profile_store.get_by_app_name(target_app)
+                action = self._enrich_action_with_profile(action, act_profile, hwnd)
             try:
                 result = await asyncio.to_thread(
                     manager.operator.executor.execute, action, hwnd)
@@ -402,9 +439,14 @@ class DeskPilotMCPServer:
             manager = skill._get_manager()
             hwnd = 0
             if target_app:
-                hwnd = (manager.window_manager.find_window(process_name=target_app)
-                        or manager.window_manager.find_window(
-                            title_pattern=f"*{target_app}*") or 0)
+                # v1.9 会话级缓存 + 多键降级查找
+                hwnd = self._get_or_find_hwnd(manager, target_app)
+            # v2.0 焦点保障：确保目标窗口在前台（键盘操作完全依赖前台窗口）
+            if hwnd:
+                try:
+                    manager.window_manager.ensure_focus(hwnd)
+                except Exception as e:
+                    return f"[FAIL] 目标窗口焦点切换失败（操作将发送到错误窗口）: {e}"
             profile = None
             if target_app:
                 profile = await manager.profile_store.get_by_app_name(target_app)
@@ -904,3 +946,108 @@ class DeskPilotMCPServer:
             text += f"\n状态变体: {len(variants)} 个" \
                     f"（{', '.join(v.state_name for v in variants[:5])}）"
         return text
+
+    # ── v2.0 缺口 2：Profile 驱动动作增强 ────────────────────────────
+
+    @staticmethod
+    def _enrich_action_with_profile(action, profile, hwnd: int):
+        """用 Profile 信息增强 Action（补全 Profile 派生参数）。
+
+        增强链（仅 CLICK / CLICK_XY 生效）：
+        1. ProfileConsumer 四策略查找 → 目标 UIAElement
+        2. 元素有 automation_id → 设 target_automation_id（UIA 精确路径）
+        3. 元素有 anchor_signature → 设 anchor_signature + anchor_bbox（relocate）
+        4. 元素有 ratio_rect → 设 ratio_xy（坐标换算）
+        5. 元素有 page_context → 设 page_context（页上下文预检）
+
+        不覆盖宿主已显式设置的参数（setdefault 语义）。
+        """
+        if profile is None:
+            return action
+        from deskpilot.models import ActionType as _AT
+        if action.type not in (_AT.CLICK, _AT.CLICK_XY):
+            return action
+        try:
+            from deskpilot.profile.consumer import ProfileConsumer
+            consumer = ProfileConsumer(profile)
+            el = consumer.get_element_for_action(action.target or "")
+        except Exception:
+            return action
+        if el is None:
+            return action
+
+        params = dict(action.params or {})
+        # 补全 automation_id（UIA 精确路径）
+        if el.automation_id and not action.target_automation_id:
+            action.target_automation_id = el.automation_id
+        # 补全锚点签名（relocate 用）
+        if el.anchor_signature and "anchor_signature" not in params:
+            params["anchor_signature"] = el.anchor_signature
+            x, y, w, h = el.bounding_rect
+            params["anchor_bbox"] = [x, y, w, h]
+            params.setdefault("xy", [x + w // 2, y + h // 2])
+            params["path_method"] = "profile_enhanced"
+        # 补全归一化坐标（坐标换算）
+        if el.ratio_rect and "ratio_xy" not in params:
+            params["ratio_xy"] = el.ratio_rect
+        # 补全页上下文（预检用）
+        if el.page_context and "page_context" not in params:
+            params["page_context"] = el.page_context
+        action.params = params
+        return action
+
+    # ── v1.9 会话级 hwnd 缓存 + 多键降级查找 ────────────────────────────
+
+    def _get_or_find_hwnd(self, manager, target_app: str,
+                          target=None) -> int:
+        """会话级 hwnd 缓存 + 多键降级查找（避免重复拉起进程）。
+
+        查找顺序：
+        1. 会话缓存（IsWindow 验证有效性）
+        2. 进程名精确匹配
+        3. 标题模式降级（UWP 应用进程名可能不匹配）
+        4. 窗口类名降级
+        5. 全部失败返回 0（调用方决定是否拉起）
+
+        找到后回填缓存，供后续 act/observe 复用。
+        """
+        # 1. 缓存快路径
+        cached = self._session_hwnd_cache.get(target_app)
+        if cached:
+            try:
+                import win32gui
+                if win32gui.IsWindow(cached):
+                    return cached
+            except Exception:
+                pass
+            # 缓存失效，清除
+            self._session_hwnd_cache.pop(target_app, None)
+
+        # 2-4. 多键降级查找
+        hwnd = 0
+        wm = manager.window_manager
+        if target is not None:
+            # 有 AppTarget 信息时走完整降级链
+            process_name = getattr(target, "process_name", "") or ""
+            title_pattern = getattr(target, "title_pattern", "") or ""
+            window_class = getattr(target, "window_class", "") or ""
+            if process_name:
+                hwnd = wm.find_window(process_name=process_name) or 0
+            if not hwnd and title_pattern:
+                hwnd = wm.find_window(title_pattern=title_pattern) or 0
+            if not hwnd and window_class:
+                hwnd = wm.find_window(window_class=window_class) or 0
+        elif target_app:
+            # 无 AppTarget（act 通道）走 process_name + title_pattern 降级
+            hwnd = (wm.find_window(process_name=target_app)
+                    or wm.find_window(title_pattern=f"*{target_app}*")
+                    or 0)
+
+        # 5. 回填缓存
+        if hwnd:
+            self._session_hwnd_cache[target_app] = hwnd
+        return hwnd
+
+    def _invalidate_hwnd_cache(self, target_app: str) -> None:
+        """清除指定 target_app 的缓存（窗口关闭时调用）"""
+        self._session_hwnd_cache.pop(target_app, None)

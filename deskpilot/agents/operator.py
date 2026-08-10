@@ -188,13 +188,18 @@ class OperatorAgent:
             decided_by = "rule+profile" if (self.planner and decision is not None) else "rule"
             if decision is None:
                 try:
-                    decision = await self.perception.decide(observation, task, self.history)
+                    # v2.0 缺口 5：构造 Profile 上下文注入 LLM prompt
+                    profile_ctx = self._build_profile_context()
+                    decision = await self.perception.decide(
+                        observation, task, self.history,
+                        profile_context=profile_ctx)
                 except LLMUnavailableError:
                     # host_reuse（默认）：规则无解时不报错终止，而是上报结构化
                     # 感知摘要，交由宿主 Agent 代答（docs/05 §6.3 宿主代答通道）
                     if self._host_reuse_mode():
                         return StepResult.failed(
-                            "awaiting_host_decision: " + self._host_decision_hint(observation, task))
+                            "awaiting_host_decision: "
+                            + self._host_decision_hint(observation, task, self.profile))
                     return StepResult.failed("规则无法解析且 LLM 不可用（非 host_reuse 模式）")
                 decided_by = "llm"
                 if isinstance(decision, TaskComplete):
@@ -640,6 +645,23 @@ class OperatorAgent:
 
     # ── 宿主代答（host_reuse，docs/05 §6.3）─────────────────────
 
+    def _build_profile_context(self) -> str:
+        """构造 Profile 上下文（供 LLM prompt 注入，v2.0 缺口 5）"""
+        if self.profile is None:
+            return ""
+        parts = []
+        shortcuts = ", ".join(
+            f"{s.key}={s.action}"
+            for s in (self.profile.known_shortcuts or [])[:5]
+        )
+        if shortcuts:
+            parts.append(f"已知快捷键: {shortcuts}")
+        task_paths = getattr(self.profile, "task_paths", []) or []
+        if task_paths:
+            paths = ", ".join(p.intent for p in task_paths[:3])
+            parts.append(f"经验路径: {paths}")
+        return "; ".join(parts) if parts else ""
+
     @staticmethod
     def _host_reuse_mode() -> bool:
         """当前 LLM 模式是否为 host_reuse（项目默认，不配置 Key）"""
@@ -651,12 +673,26 @@ class OperatorAgent:
             return False
 
     @staticmethod
-    def _host_decision_hint(observation: Observation, task: Task) -> str:
-        """宿主代答引导：结构化感知摘要 + 回调通道说明（随失败结果回传宿主）"""
+    def _host_decision_hint(observation: Observation, task: Task,
+                            profile=None) -> str:
+        """宿主代答引导：结构化感知摘要 + 回调通道说明（随失败结果回传宿主）
+
+        v2.0 缺口 6：新增 profile 参数，有 Profile 时附带快捷键/完整性信息。
+        """
         elems = [f"{e.get('name', '')}({e.get('control_type', '')})"
                  for e in (observation.elements or [])[:15] if e.get("name")]
-        return ("规则无法解析该任务，推理需由宿主 Agent 提供。"
+        hint = ("规则无法解析该任务，推理需由宿主 Agent 提供。"
                 f"任务: {task.current_goal or task.description}; "
                 f"感知元素: {', '.join(elems) or '(无)'}; "
                 "宿主可经 deskpilot_observe 获取完整感知数据、"
                 "自行决策后经 deskpilot_act 回调执行")
+        # v2.0 缺口 6：Profile 摘要补全
+        if profile is not None:
+            shortcuts = ", ".join(
+                f"{s.key}={s.action}"
+                for s in (profile.known_shortcuts or [])[:5]
+            )
+            if shortcuts:
+                hint += f"; 已知快捷键: {shortcuts}"
+            hint += f"; Profile completeness={profile.completeness:.2f}"
+        return hint
