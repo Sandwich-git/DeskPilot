@@ -56,7 +56,7 @@ uv venv .venv --python 3.11
 uv pip install -e ".[dev]"
 ```
 
-可选依赖组：`[orchestration]`（LangGraph）、`[mcp]`（MCP Server）。
+可选依赖组：`[orchestration]`（LangGraph）、`[mcp]`（MCP Server）、`[registry]`（Registry HTTP 服务端）。
 
 ## 快速上手
 
@@ -177,7 +177,7 @@ submission/          # GOAI 初赛提交材料
 
 欢迎贡献！请参阅 [CONTRIBUTING.md](CONTRIBUTING.md) 了解开发环境搭建、代码规范、PR 流程。
 
-安全相关问题请通过 [security@deskpilot.dev](mailto:jileilight@outlook.com) 或 [GitHub Security Advisory](https://github.com/Sandwich-git/DeskPilot/security/advisories) 报告，详见 [SECURITY.md](SECURITY.md)。
+安全相关问题请通过 [jileilight@outlook.com](mailto:jileilight@outlook.com) 或 [GitHub Security Advisory](https://github.com/Sandwich-git/DeskPilot/security/advisories) 报告，详见 [SECURITY.md](SECURITY.md)。
 
 ## 许可证
 

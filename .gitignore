@@ -25,6 +25,8 @@ tmp_*.py
 tmp_*.png
 tmp_*.txt
 tmp_*.json
+tmp_*.tick
+scripts/tmp_*
 
 # ===== 构建产物与虚拟环境 =====
 dist/

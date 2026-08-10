@@ -44,6 +44,10 @@ orchestration = [
 mcp = [
     "mcp>=1.27.0,<2.0",
 ]
+registry = [
+    "fastapi>=0.111.0",
+    "uvicorn>=0.30.0",
+]
 
 [project.scripts]
 deskpilot = "deskpilot.cli:app"
