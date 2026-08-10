@@ -42,7 +42,7 @@ orchestration = [
     "langgraph-checkpoint-sqlite>=2.0.0",
 ]
 mcp = [
-    "mcp>=1.27.0,<2.0",
+    "mcp>=2.0.0,<3.0",
 ]
 registry = [
     "fastapi>=0.111.0",
