@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Dependency Review
-        uses: actions/dependency-review-action@v4
+        uses: actions/dependency-review-action@v5
         with:
           fail-on-severity: high
           # 允许 Apache-2.0, MIT, BSD, ISC, HPND, PSF 等宽松协议
