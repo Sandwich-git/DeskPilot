@@ -25,7 +25,7 @@ dependencies = [
     # LLM 调用（模式 B：自带 Key）
     "openai>=1.30.0",
     # CLI
-    "typer>=0.12.0",
+    "typer>=0.27.1",
     "rich>=13.0.0",
 ]
 
