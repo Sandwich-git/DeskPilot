@@ -14,7 +14,7 @@ dependencies = [
     "psutil>=5.9.0",
     # 截图与图像
     "mss>=9.0.1",
-    "Pillow>=10.0.0",
+    "Pillow>=12.3.0",
     # 键鼠（坐标兜底操作）
     "pyautogui>=0.9.54",
     # HTTP（OmniParser sidecar 客户端，Day 7+ 启用）
